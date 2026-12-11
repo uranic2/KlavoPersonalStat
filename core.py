@@ -193,6 +193,8 @@ def init_db(path=None):
         CREATE TABLE IF NOT EXISTS daily_stats(user_id INTEGER, voc_id INTEGER, day TEXT, max_speed INTEGER, avg_speed REAL, races INTEGER, fetched_at TEXT, PRIMARY KEY(user_id,voc_id,day));
         CREATE TABLE IF NOT EXISTS app_runs(id INTEGER PRIMARY KEY, started_at TEXT, finished_at TEXT, group_id INTEGER, state TEXT, error TEXT, dictionaries INTEGER);
         CREATE TABLE IF NOT EXISTS app_raw(run_id INTEGER REFERENCES app_runs(id), voc_id INTEGER, kind TEXT, payload TEXT, PRIMARY KEY(run_id,voc_id,kind));
+        CREATE INDEX IF NOT EXISTS app_members_voc ON app_members(voc_id);
+        CREATE INDEX IF NOT EXISTS app_raw_voc_details ON app_raw(voc_id,run_id DESC) WHERE kind='details';
         ''')
         if not conn.execute('SELECT 1 FROM app_groups LIMIT 1').fetchone():
             seeds = json.loads((ROOT / 'config' / 'builtin_groups.json').read_text(encoding='utf-8'))

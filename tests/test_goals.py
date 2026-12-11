@@ -117,6 +117,34 @@ class GoalTests(unittest.TestCase):
         gid=self.goal(items=[dict(id=100001,mode='speed',speed=400),dict(id=100001,mode='speed',speed=100),dict(id=100002,mode='speed',speed=None)])
         self.daily(400);d=self.data(gid);self.assertEqual(len(d['rows']),2);self.assertEqual(d['percent'],50);self.assertEqual(d['rows'][0]['speed'],400)
 
+    def test_catalog_progress_matches_goal_dashboard(self):
+        fixed=self.goal(date_to='2026-11-04',items=[
+            dict(id=100001,mode='speed',speed=400),
+            dict(id=100002,mode='speed',speed=400),
+            dict(id=100003,mode='errors',speed=400,max_errors=0),
+        ])
+        errors=self.goal('errors',400,0,date_to='2026-11-04')
+        unconfigured=self.goal('errors',400,None)
+        future=self.goal(date_from='2026-11-04',date_to='2026-11-04')
+        rolling=self.goal(period_type='rolling',rolling='day')
+        self.daily(450,False)
+        self.race(1,500,None)
+        self.race(2,450,0,'2026-11-04T00:00:00+03:00')
+        profiles.create(999,self.db)
+        with core.connect(self.db) as c:
+            c.execute('INSERT INTO daily_stats VALUES(?,?,?,?,?,?,?)',(999,100002,'2026-11-02',999,999,1,core.now()))
+            c.execute('INSERT INTO app_races VALUES(?,?,?,?,?,?,?)',(999,100003,'1','2026-11-03T23:59:59+03:00',999,0,'test'))
+        for today,expected in [
+            (self.today,{fixed:1,errors:0,unconfigured:0,future:0,rolling:0}),
+            (dt.date(2026,11,4),{fixed:1,errors:1,unconfigured:0,future:1,rolling:1}),
+        ]:
+            summaries=goals.catalog(self.db,today=today)['goals']
+            self.assertEqual({g['id']:g['done'] for g in summaries},expected)
+            for summary in summaries:
+                details=goals.dashboard(summary['id'],self.db,today)
+                self.assertEqual(summary['done'],details['counts']['done'])
+                self.assertEqual(summary['percent'],details['percent'])
+
     def test_validation(self):
         for values in [dict(name=''),dict(items=[]),dict(date_from='2026-11-04'),dict(date_to='bad'),dict(items=[dict(id=1,mode='speed',speed=-1)]),dict(items=[dict(id=1,mode='errors',speed=1,max_errors=1.5)]),dict(items=[dict(id=1,mode='speed',speed='NaN')])]:
             with self.assertRaises(ValueError):self.goal(**values)

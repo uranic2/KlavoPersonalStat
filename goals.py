@@ -72,13 +72,37 @@ def list_goals(conn,user_id=core.USER_ID,template=False):
     return [dict(row) for row in conn.execute(f'SELECT g.*,COUNT(m.voc_id) total FROM {table} g LEFT JOIN {members} m ON m.goal_id=g.id WHERE g.user_id=? GROUP BY g.id ORDER BY g.id',(user_id,))]
 
 
-def catalog(path=None,user_id=core.USER_ID):
+def count_achieved(conn,goal,user_id,today):
+    start,end=bounds(goal,today)
+    effective_end=min(end,today.isoformat())
+    if start>effective_end:return 0
+    return conn.execute("""
+        SELECT COUNT(*)
+        FROM app_goal_vocs m
+        WHERE m.goal_id=:goal AND m.speed IS NOT NULL AND (
+            (m.mode='speed' AND EXISTS (
+                SELECT 1 FROM daily_stats d
+                WHERE d.user_id=:user AND d.voc_id=m.voc_id
+                  AND d.day BETWEEN :start AND :end AND d.max_speed>=m.speed
+            )) OR EXISTS (
+                SELECT 1 FROM app_races r
+                WHERE r.user_id=:user AND r.voc_id=m.voc_id
+                  AND substr(r.at,1,10) BETWEEN :start AND :end AND r.speed>=m.speed
+                  AND (m.mode='speed' OR r.errors<=m.max_errors)
+            )
+        )
+    """,dict(goal=goal['id'],user=user_id,start=start,end=effective_end)).fetchone()[0]
+
+
+def catalog(path=None,user_id=core.USER_ID,today=None):
+    today=today or dt.datetime.now(core.MSK).date()
     with core.connect(path) as conn:
         data={'goals':list_goals(conn,user_id),'templates':list_goals(conn,user_id,True),
               'vocs':[dict(r) for r in conn.execute("SELECT v.*,COALESCE(a.short_name,'') short_name FROM app_vocs v LEFT JOIN app_voc_aliases a ON a.voc_id=v.id AND a.user_id=? ORDER BY COALESCE(a.short_name,v.name)",(user_id,))],
               'members':[dict(r) for r in conn.execute('SELECT m.* FROM app_members m JOIN app_groups g ON g.id=m.group_id WHERE g.builtin=1 OR g.user_id=? ORDER BY group_id,position',(user_id,))]}
-    for g in data['goals']:
-        d=dashboard(g['id'],path,user_id=user_id);g.update(percent=d['percent'],done=d['counts']['done'])
+        for g in data['goals']:
+            done=count_achieved(conn,g,user_id,today)
+            g.update(done=done,percent=round(done/g['total']*100,1) if g['total'] else 0)
     return data
 
 
