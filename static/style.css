@@ -102,3 +102,7 @@
 
 /* Keep completion notices readable even for large dictionary selections. */
 .toast{max-height:40vh;overflow-y:auto;overflow-wrap:anywhere}
+
+/* Keep a way to reload even if the main script never arrived. */
+.startup-retry{animation:wait-for-startup 6s step-end}
+@keyframes wait-for-startup{from{visibility:hidden}to{visibility:visible}}

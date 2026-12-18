@@ -9,7 +9,7 @@ const path=require('node:path');
 function fixture(render=false){
   const nodes=new Map(),storage=new Map();
   const node=key=>{if(!nodes.has(key))nodes.set(key,{hidden:false,value:'',textContent:'',handlers:{},classList:{toggle(){}},setAttribute(){},removeAttribute(){},parentElement:{setAttribute(){}},addEventListener(name,fn){this.handlers[name]=fn;}});return nodes.get(key);};
-  const ctx=vm.createContext({URL,URLSearchParams,Intl,Date,setTimeout,clearTimeout,document:{documentElement:{dataset:{}},querySelector:node,querySelectorAll:()=>[]},localStorage:{getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)},window:{}});
+  const ctx=vm.createContext({URL,URLSearchParams,Intl,Date,AbortSignal,setTimeout,clearTimeout,document:{documentElement:{dataset:{}},querySelector:node,querySelectorAll:()=>[]},localStorage:{getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)},window:{}});
   const run=s=>vm.runInContext(s,ctx);
   for(const file of ['goals-ui.js','details-ui.js','app.js']){
     let code=fs.readFileSync(path.join(__dirname,'../static',file),'utf8');
@@ -17,9 +17,10 @@ function fixture(render=false){
     run(code);
   }
   if(!render)run(`configureTable=()=>{};renderTable=()=>{};`);
+  const request=run('request');
   run(`renderNavigation=()=>{};renderSettings=()=>{};renderHeader=()=>{window.displayed=state.goalData?.goal.name||'group';};request=url=>mockRequest(url);`);
   const snapshot=()=>JSON.parse(run(`JSON.stringify({goal:state.goal,group:state.group,goalData:state.goalData,token:state.token,displayed:window.displayed,loading:state.viewLoading})`));
-  return {ctx,run,node,storage,snapshot};
+  return {ctx,run,node,storage,snapshot,request};
 }
 function payload(url,id){
   if(url.startsWith('/api/data'))return {token:'token-'+id,groups:[],rows:[]};
@@ -27,6 +28,47 @@ function payload(url,id){
   return {goal:{id,name:'goal-'+id},rows:[{id}]};
 }
 function defer(){let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b;});return {promise,resolve,reject};}
+
+test('startup: retry an interrupted response body with a fresh timeout',async()=>{
+  const f=fixture(),signals=[];
+  f.ctx.fetch=async (url,options)=>{
+    signals.push(options.signal);
+    return {ok:true,json:async()=>{if(signals.length===1)throw new TypeError('connection reset');return {profile:null};}};
+  };
+  assert.deepEqual(await f.request('/api/bootstrap'),{profile:null});
+  assert.equal(signals.length,2);
+  assert.ok(signals[0] instanceof AbortSignal);
+  assert.notEqual(signals[0],signals[1]);
+});
+
+test('startup: repeated timeout replaces the loading message with a recovery hint',async()=>{
+  const f=fixture();let calls=0;
+  f.ctx.AbortSignal={timeout:()=>AbortSignal.abort()};
+  f.ctx.fetch=async (url,options)=>{calls++;options.signal.throwIfAborted();};
+  f.ctx.request=f.request;
+  f.run('setupGoals=setupDetails=setupProfiles=()=>{}');
+  await f.run('init()');
+  assert.equal(calls,2);
+  assert.match(f.node('#error-box').textContent,/не ответило вовремя/);
+  assert.match(f.node('#group-subtitle').textContent,/Перезагрузите/);
+});
+
+test('startup: a missing UI script reports the error before requesting data',async()=>{
+  const f=fixture();
+  await f.run('setupDetails=undefined;init()');
+  assert.match(f.node('#error-box').textContent,/файлы интерфейса/);
+  assert.match(f.node('#group-subtitle').textContent,/Перезагрузите/);
+});
+
+test('failed writes and application errors are never retried',async()=>{
+  const f=fixture();let calls=0;
+  f.ctx.fetch=async()=>{calls++;throw new TypeError('connection reset');};
+  await assert.rejects(f.request('/api/sync',{}),/Нет связи/);
+  assert.equal(calls,1);
+  f.ctx.fetch=async()=>{calls++;return {ok:false,json:async()=>({error:'Группа не найдена.'})};};
+  await assert.rejects(f.request('/api/data?group=99'),/Группа не найдена/);
+  assert.equal(calls,2);
+});
 
 test('navigation: late responses cannot overwrite a newer goal or token',async()=>{
   const f=fixture(),calls=[];f.ctx.mockRequest=url=>{const d=defer();calls.push({url,...d});return d.promise;};

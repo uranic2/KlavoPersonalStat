@@ -26,9 +26,20 @@ function toast(message,duration=5000){clearTimeout(toastTimer);$('#toast').textC
 async function request(url,body){
   if(state.profileId){if(body===undefined)url+=(url.includes('?')?'&':'?')+'profile='+state.profileId;else body={...body,profile:state.profileId};}
   const options=body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json','X-Klavo-Token':state.token},body:JSON.stringify(body)};
-  let response;
-  try{response=await fetch(url,options);}catch(exc){throw new Error('Нет связи с локальным приложением. Убедитесь, что оно запущено.');}
-  const data=await response.json();
+  // Retry interrupted reads once. A POST may already have changed the database.
+  let response,data;
+  for(let attempt=0;attempt<2;attempt++){
+    if(body===undefined)options.signal=AbortSignal.timeout(8000);
+    try{
+      response=await fetch(url,options);
+      data=await response.json();
+      break;
+    }catch(exc){
+      if(body===undefined && attempt===0 && (exc.name==='TypeError'||options.signal.aborted))continue;
+      if(options.signal?.aborted)throw new Error('Локальное приложение не ответило вовремя.');
+      throw new Error('Нет связи с локальным приложением. Убедитесь, что оно запущено.');
+    }
+  }
   if(!response.ok)throw new Error(data.error || 'Не удалось выполнить запрос.');
   return data;
 }
@@ -202,5 +213,23 @@ function setupProfiles(){
     };
   }
 }
-async function init(){setupTheme();setupGoals();setupDetails();setupProfiles();try{const bootstrap=await request('/api/bootstrap');state.token=bootstrap.token;if(!bootstrap.profile){showProfileSetup();return;}state.profileId=bootstrap.profile.id;await loadData();await poll();startPolling();setInterval(()=>{const day=new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Moscow'}).format(new Date());if(day!==window.klavoDay){const was=window.klavoDay;window.klavoDay=day;if(was)loadData().catch(e=>error(e.message));}},30000);}catch(exc){error(exc.message);}}
+async function init(){
+  try{
+    if(typeof setupGoals!=='function'||typeof setupDetails!=='function')throw new Error('Не удалось загрузить файлы интерфейса.');
+    setupTheme();setupGoals();setupDetails();setupProfiles();
+    const bootstrap=await request('/api/bootstrap');
+    state.token=bootstrap.token;
+    if(!bootstrap.profile){showProfileSetup();return;}
+    state.profileId=bootstrap.profile.id;
+    await loadData();await poll();startPolling();
+    setInterval(()=>{
+      const day=new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Moscow'}).format(new Date());
+      if(day!==window.klavoDay){const was=window.klavoDay;window.klavoDay=day;if(was)loadData().catch(e=>error(e.message));}
+    },30000);
+  }catch(exc){
+    $('#group-subtitle').textContent='Не удалось открыть статистику. Перезагрузите страницу.';
+    $('#refresh').disabled=true;
+    error(exc.message);
+  }
+}
 init();

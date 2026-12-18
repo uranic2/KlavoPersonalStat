@@ -1,3 +1,4 @@
+from http.client import HTTPConnection
 import json
 from pathlib import Path
 import tempfile
@@ -56,6 +57,31 @@ class FirstRunTests(unittest.TestCase):
                 self.assertTrue(all(r['record'] is None and r['month_races']==0 for r in dashboard['rows']))
                 self.assertEqual(json.load(urlopen(base+'/api/catalog'))['goals'],[])
             finally:http.shutdown();http.server_close();thread.join()
+
+    def test_startup_reuses_connection_and_closes_it_on_unread_post(self):
+        core.init_db(self.db)
+        with patch('core.DB',self.db),patch('server.ACTIVE_USER',None):
+            http=server.ThreadingHTTPServer(('127.0.0.1',0),server.Handler)
+            thread=threading.Thread(target=http.serve_forever,daemon=True);thread.start()
+            client=HTTPConnection(*http.server_address,timeout=3)
+            try:
+                client.connect()
+                socket=client.sock
+                for path,mime in [('/','text/html'),('/style.css','text/css'),('/goals-ui.js','text/javascript'),
+                                  ('/details-ui.js','text/javascript'),('/app.js','text/javascript'),('/api/bootstrap','application/json')]:
+                    with self.subTest(path=path):
+                        client.request('GET',path)
+                        response=client.getresponse()
+                        self.assertEqual(response.status,200)
+                        self.assertEqual(response.headers.get_content_type(),mime)
+                        self.assertTrue(response.read())
+                        self.assertIs(client.sock,socket)
+                client.request('POST','/api/profile/select',body=b'{}')
+                response=client.getresponse()
+                self.assertEqual(response.status,403)
+                self.assertTrue(response.will_close)
+                response.read()
+            finally:client.close();http.shutdown();http.server_close();thread.join()
 
 
 if __name__=='__main__':unittest.main()

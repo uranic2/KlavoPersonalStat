@@ -4,8 +4,8 @@ import csv
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
 import json
-import mimetypes
 import secrets
+import socket
 import threading
 from urllib.parse import parse_qs, urlparse
 import webbrowser
@@ -22,6 +22,16 @@ LOCK=threading.Lock()
 STATE_LOCK=threading.Lock()
 STATE={'running':False,'message':'','done':0,'total':0,'error':None,'version':0}
 TOKEN=secrets.token_urlsafe(32)
+
+# Avoid scanning the Windows MIME registry on the first page request.
+STATIC_FILES={
+    '/':('index.html','text/html'),
+    '/style.css':('style.css','text/css'),
+    '/favicon.svg':('favicon.svg','image/svg+xml'),
+    '/app.js':('app.js','text/javascript'),
+    '/goals-ui.js':('goals-ui.js','text/javascript'),
+    '/details-ui.js':('details-ui.js','text/javascript'),
+}
 
 
 def progress(**values):
@@ -54,6 +64,28 @@ def start_sync(gid,goal_id=None,user_id=core.USER_ID,voc_id=None,date_from=None,
 
 
 class Handler(BaseHTTPRequestHandler):
+    # Reuse connections for the page, scripts and API instead of closing
+    # each socket immediately after writing the response.
+    protocol_version='HTTP/1.1'
+    timeout=15
+
+    def handle(self):
+        try:super().handle()
+        except (ConnectionResetError,ConnectionAbortedError,BrokenPipeError):
+            # A browser can drop an idle keep-alive socket when a tab closes.
+            pass
+
+    def finish(self):
+        super().finish()
+        # A hard close can reset the last response on Windows. Signal EOF
+        # first and allow the peer to close, off the request's critical path.
+        try:
+            self.connection.shutdown(socket.SHUT_WR)
+            self.connection.settimeout(0.5)
+            self.connection.recv(1024)
+        except OSError:
+            pass
+
     def log_message(self,format,*args):
         if args and str(args[1] if len(args)>1 else '') not in ('200','202','304'):
             super().log_message(format,*args)
@@ -75,13 +107,14 @@ class Handler(BaseHTTPRequestHandler):
         return self.headers.get('Host') in (f'127.0.0.1:{self.server.server_port}',f'localhost:{self.server.server_port}')
 
     def do_GET(self):
+        if 'Transfer-Encoding' in self.headers or self.headers.get_all('Content-Length',['0'])!=['0']:
+            return self.send_error(400)
         if not self.valid_host():return self.send({'error':'Invalid host'},403)
         parsed=urlparse(self.path);params=parse_qs(parsed.query)
         try:
-            static={'/':'index.html','/app.js':'app.js','/goals-ui.js':'goals-ui.js','/style.css':'style.css','/favicon.svg':'favicon.svg','/details-ui.js':'details-ui.js'}
-            if parsed.path in static:
-                file=core.ROOT/'static'/static[parsed.path]
-                return self.send(file.read_bytes(),content_type=(mimetypes.guess_type(file)[0] or 'application/octet-stream')+'; charset=utf-8')
+            if parsed.path in STATIC_FILES:
+                filename,mime=STATIC_FILES[parsed.path]
+                return self.send((core.ROOT/'static'/filename).read_bytes(),content_type=mime+'; charset=utf-8')
             if parsed.path=='/api/bootstrap':return self.send({'token':TOKEN,'profile':profiles.get(ACTIVE_USER) if ACTIVE_USER is not None else None})
             if ACTIVE_USER is None and not params.get('profile'):raise ValueError('Сначала укажите свой профиль Клавогонок.')
             user_id=int(params.get('profile',[ACTIVE_USER])[0]);profiles.get(user_id)
@@ -112,15 +145,24 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         global ACTIVE_USER
+        # Never interpret an unread POST body as the next request.
+        def reject(message,status):
+            return self.send({'error':message},status,extra={'Connection':'close'})
         if not self.valid_host() or self.headers.get('X-Klavo-Token')!=TOKEN:
-            return self.send({'error':'Перезагрузите страницу приложения.'},403)
+            return reject('Перезагрузите страницу приложения.',403)
         origin=self.headers.get('Origin')
         if origin and origin not in (f'http://127.0.0.1:{self.server.server_port}',f'http://localhost:{self.server.server_port}'):
-            return self.send({'error':'Invalid origin'},403)
+            return reject('Invalid origin',403)
+        lengths=self.headers.get_all('Content-Length',[])
+        if 'Transfer-Encoding' in self.headers or len(lengths)!=1 or not lengths[0].isascii() or not lengths[0].isdigit():
+            return reject('Invalid content length',400)
+        if len(lengths[0])>6 or int(lengths[0])>256000:
+            return reject('Слишком большой список.',400)
+        length=int(lengths[0])
+        payload=self.rfile.read(length)
+        if len(payload)!=length:return reject('Incomplete request',400)
         try:
-            length=int(self.headers.get('Content-Length','0'))
-            if length>256000:raise ValueError('Слишком большой список.')
-            body=json.loads(self.rfile.read(length))
+            body=json.loads(payload)
             if self.path=='/api/profile/select':
                 if not LOCK.acquire(blocking=False):return self.send({'error':'Дождитесь завершения обновления.'},409)
                 try:
