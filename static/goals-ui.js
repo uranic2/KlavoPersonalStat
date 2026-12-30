@@ -2,7 +2,7 @@
 let editorKind='goal',editorItems=new Map(),editingGoal=null,goalDeleteConfirm=false,tableMode=null,tableGoal=null;
 const goalStatusLabels={done:'Достигнуто',pending:'Не достигнуто',empty:'Нет заездов',unloaded:'Не загружено',partial:'Данные неполные',unverifiable:'Не удалось проверить',unconfigured:'Не настроено',future:'Период не начался'};
 const rollingLabels={day:'День',week:'Неделя',month:'Месяц',quarter:'Три месяца',half:'Полгода',year:'Год'};
-const goalColumns=[['name','Словарь'],['speed','Требование'],['month_races','Заездов'],['record','Рекорд'],['record_date','Дата личного рекорда'],['achievement_speed','Достижение'],['status_label','Статус'],['actions','Действия']];
+const goalColumns=[['name','Словарь'],['speed','Требование'],['month_races','Заездов'],['training_seconds','Время'],['record','Рекорд'],['record_date','Дата личного рекорда'],['achievement_speed','Достижение'],['status_label','Статус'],['actions','Действия']];
 let hiddenGoalColumns=new Set(['record_date']);
 try{const saved=JSON.parse(localStorage.getItem('klavo-goal-hidden-columns'));if(Array.isArray(saved))hiddenGoalColumns=new Set(saved.filter(k=>k!=='name'&&goalColumns.some(([key])=>key===k)));}catch(exc){}
 function visibleGoalColumns(){return goalColumns.filter(([key])=>!hiddenGoalColumns.has(key));}
@@ -30,7 +30,7 @@ function showSection(section){
 }
 function configureTable(){
   const mode=state.goalData?'goal':'group';
-  $('#achieved-section').hidden=mode!=='goal';
+  $('#training-card').hidden=mode!=='goal';
   $('#column-settings').hidden=mode!=='goal';
   if(tableMode===mode){if(mode==='goal'&&tableGoal!==state.goal){$('#filter').value='all';state.page=0;state.sort=null;tableGoal=state.goal;}return;}tableMode=mode;tableGoal=state.goal;state.sort=null;state.page=0;
   const columns=mode==='goal'?goalColumns:[['name','Словарь'],['record','Рекорд'],['record_date','Дата рекорда'],['month_max','Максимум за месяц'],['month_date','Дата за месяц'],['actions','Действия']];
@@ -41,8 +41,12 @@ function configureTable(){
   $('#legend').textContent=mode==='goal'?'Светло-зелёным выделены достигнутые требования. Скорость и ошибки проверяются по одному заезду.':'Зелёным выделен максимум за месяц. Метка «Рекорд» — рекорд установлен в периоде.';
   $('#calculation-help').hidden=mode==='goal';
   $('#empty p').textContent=mode==='goal'?'Измените фильтр или настройте состав цели.':'Измените фильтр или добавьте словари в свою группу.';
-  document.querySelectorAll('.card-label').forEach((el,i)=>el.textContent=(mode==='goal'?['В цели','Достигнуто','Заездов за период','Требуют внимания']:['В подборке','Есть результаты','Активность за месяц','Практика за месяц'])[i]);
-  document.querySelectorAll('.card>span:last-child').forEach((el,i)=>el.textContent=(mode==='goal'?['словарей всего','словарей выполнено','по загруженным данным','неполные данные / настройка']:['словарей','словарей с рекордом','словарей в работе','завершённых заездов'])[i]);
+  document.querySelectorAll('.card:not(#training-card) .card-label').forEach((el,i)=>el.textContent=(mode==='goal'?['В цели','Достигнуто','Заездов за период','Требуют внимания']:['В подборке','Есть результаты','Активность за месяц','Практика за месяц'])[i]);
+  document.querySelectorAll('.card:not(#training-card)>span:last-child').forEach((el,i)=>el.textContent=(mode==='goal'?['словарей всего','словарей выполнено','по загруженным данным','неполные данные / настройка']:['словарей','словарей с рекордом','словарей в работе','завершённых заездов'])[i]);
+}
+function trainingTime(seconds){
+  if(seconds==null)return '—';
+  return [Math.floor(seconds/3600),Math.floor(seconds/60)%60,seconds%60].map(n=>String(n).padStart(2,'0')).join(':');
 }
 function renderGoalHeader(){
   const d=state.goalData;$('#group-title').textContent=d.goal.name;document.title=d.goal.name+' · KlavoPersonalStat';
@@ -52,6 +56,8 @@ function renderGoalHeader(){
   $('#export').href=profileUrl('/api/export?goal='+d.goal.id);
   $('#count-total').textContent=d.rows.length;$('#count-played').textContent=d.counts.done;$('#count-active').textContent=d.rows.reduce((sum,r)=>sum+r.month_races,0).toLocaleString('ru');
   $('#count-races').textContent=d.rows.filter(r=>['unconfigured','partial','unverifiable','unloaded'].includes(r.status)).length;
+  $('#training-time').textContent=trainingTime(d.training_seconds);
+  $('#training-note').textContent=d.phase==='future'?'период не начался':d.time_complete?'за период цели':d.training_seconds==null?'нет данных о времени':'неполные данные';
   $('#goal-progress').hidden=false;$('#goal-progress-bar').value=d.percent;
   $('#goal-summary').innerHTML=`<strong>${d.counts.done} из ${d.rows.length} · ${d.percent}% выполнено</strong><small>Нет заездов: ${d.counts.empty} · Не загружено: ${d.counts.unloaded} · Неполные данные: ${d.counts.partial} · Не удалось проверить: ${d.counts.unverifiable} · Не настроено: ${d.counts.unconfigured}</small>`;
   const dates=d.rows.map(r=>r.fetched_at).filter(Boolean).sort();
@@ -72,7 +78,8 @@ function goalRow(r){
   const racesCell=races==null?'—':races.toLocaleString('ru');
 
   const complete=r.period_complete??r.complete;
-  const achievement=r.achievement_speed==null?'—':`<b>${r.achievement_speed} зн/мин</b><small>${goalResultDate(r.achievement_at)} · ${r.achievement_errors==null?'Ошибки неизвестны':r.achievement_errors+' ош.'}</small>${r.achievement_source==='daily'?'<small>Дневной максимум</small>':''}${!complete?'<small>Лучший среди загруженных данных</small>':''}`;
+  const speed=r.achievement_speed==null?'—':`<b>${r.achievement_speed} зн/мин</b>`;
+  const details=r.achievement_speed==null?'':`<small>${goalResultDate(r.achievement_at)} · ${r.achievement_errors==null?'Ошибки неизвестны':r.achievement_errors+' ош.'}</small>${r.achievement_source==='daily'?'<small>Дневной максимум</small>':''}${!complete?'<small>Лучший среди загруженных данных</small>':''}`;
   const record=r.record_in_period?'<span class="goal-record-badge tooltip" tabindex="0" aria-label="Личный рекорд в периоде" data-tooltip="Личный рекорд в периоде">★</span>':'';
   const countHint=r.status==='done'&&r.achievement_count!=null&&!r.achievement_count_complete?'Количество по доступной истории':'';
   const reason=r.status==='done'?'':r.reason;
@@ -80,23 +87,16 @@ function goalRow(r){
     name:`<a href="${trainingUrl(r.id)}" title="${esc(r.name)}" target="_blank" rel="noopener">${esc(displayName(r))}</a><small>№${r.id}</small>`,
     speed:`<b>${r.speed==null?'—':r.speed+' зн/мин'}</b><small>${r.mode==='errors'?'Ошибок ≤ '+(r.max_errors??'—'):'Только скорость'}</small>`,
     month_races:racesCell,
+    training_seconds:trainingTime(r.training_seconds)+(r.time_complete===false&&r.training_seconds!=null?'<small>Неполные данные</small>':''),
     record:r.record==null?'—':`<b>${r.record} зн/мин</b>`,
     record_date:goalResultDate(r.record_date),
-    achievement_speed:achievement+record,
+    achievement_speed:`<span class="achievement-line">${speed}${record}</span>${details}`,
     status_label:`<span class="status-badge status-${r.status} ${countHint?'tooltip':''}" ${countHint?`tabindex="0" data-tooltip="${countHint}" aria-label="${esc(achievementStatus(r))}. ${countHint}"`:''}>${esc(achievementStatus(r))}</span>${reason?`<small class="status-reason">${esc(reason)}</small>`:''}`,
     actions:rowActions(r)
   };
-  const classes={month_races:'number race-count',record:'number',achievement_speed:'number achievement-value'};
+  const classes={month_races:'number race-count',training_seconds:'number training-time',record:'number',achievement_speed:'number achievement-value'};
   return `<tr class="${r.status==='done'?'achieved':''}">`+visibleGoalColumns().map(([key])=>`<td${classes[key]?` class="${classes[key]}"`:''}>${cells[key]}</td>`).join('')+'</tr>';
 
-}
-function renderAchievedTable(){
-  const rows=state.goalData.rows.filter(r=>r.status==='done');
-  $('#achieved-count').textContent=rows.length;
-  $('#achieved-head').innerHTML='<tr>'+visibleGoalColumns().map(([,label])=>`<th scope="col">${label}</th>`).join('')+'</tr>';
-  $('#achieved-rows').innerHTML=rows.map(goalRow).join('');
-  $('#achieved-empty').hidden=!!rows.length;
-  $('#achieved-table').hidden=!rows.length;
 }
 function renderGoalTable(){
   if(vocabularyMenuTarget)closeVocabularyMenu();
@@ -105,7 +105,6 @@ function renderGoalTable(){
   if(state.sort)rows.sort((a,b)=>{const x=state.sort==='name'?displayName(a):state.sort==='month_races'?goalRaceCount(a):a[state.sort],y=state.sort==='name'?displayName(b):state.sort==='month_races'?goalRaceCount(b):b[state.sort];if(x==null)return y==null?0:1;if(y==null)return -1;return state.direction*(typeof x==='number'?x-y:String(x).localeCompare(String(y),'ru'));});
   state.page=Math.min(state.page,Math.max(0,Math.ceil(rows.length/state.pageSize)-1));const from=state.page*state.pageSize;
   $('#rows').innerHTML=rows.slice(from,from+state.pageSize).map(goalRow).join('');
-  renderAchievedTable();
   $('#empty').hidden=!!rows.length;$('#shown-count').textContent=rows.length;$('#page-info').textContent=rows.length?`${from+1}–${Math.min(from+state.pageSize,rows.length)} из ${rows.length} словарей`:'0 словарей';
   $('#prev').disabled=!state.page;$('#next').disabled=from+state.pageSize>=rows.length;
   document.querySelectorAll('th').forEach(th=>th.removeAttribute('aria-sort'));

@@ -69,11 +69,24 @@ async function loadData(){
     if(requestId===state.loading){state.viewLoading=false;$('#view-loading').hidden=true;$('#dashboard-view').setAttribute('aria-busy','false');$('#refresh').disabled=state.jobRunning;$('#add-group').disabled=state.jobRunning;$('#edit-group').disabled=state.jobRunning;}
   }
 }
+function renderProfileLink(profile){
+  const link=$('#profile-link');
+  link.textContent=profile?.name?.trim()||'';
+  link.hidden=!link.textContent;
+  if(link.hidden)link.removeAttribute('href');
+  else link.href='https://klavogonki.ru/u/#/'+profile.id+'/stats/';
+}
 function renderNavigation(){
   const profileField=$('#settings-profile-id');if(profileField&&document.activeElement!==profileField)profileField.value=state.profileId||'';
-  const profile=state.data.profile;if(profile){const link=$('#profile-link');link.textContent=profile.name||'Профиль №'+profile.id;link.href='https://klavogonki.ru/u/#/'+profile.id+'/stats/';link.title='Профиль №'+profile.id;}
-  const total=new Set(state.data.rows.map(r=>r.id)).size;
-  let html=state.catalog.goals.map(g=>`<button class="nav-group ${state.goal===String(g.id)?'active':''}" data-goal="${g.id}" ${state.goal===String(g.id)?'aria-current="page"':''}><span class="nav-icon">◉</span><span class="nav-label">${esc(g.name)}</span><span class="nav-count">${g.total}</span></button>`).join('');
+  renderProfileLink(state.data.profile);
+  let html=state.catalog.goals.map(g=>{
+    const active=state.goal===String(g.id);
+    const percent=g.total?100*g.done/g.total:0;
+    return `<button class="nav-group ${active?'active':''}" data-goal="${g.id}" ${active?'aria-current="page"':''}>
+      <span class="nav-label">${esc(g.name)}</span>
+      <span class="nav-count"><svg aria-hidden="true"><rect width="${percent}%" height="100%"/></svg>${g.done}/${g.total}</span>
+    </button>`;
+  }).join('');
   html+='<div class="nav-divider">СТАТИСТИКА</div>';
   html+=`<button class="nav-group ${!state.goal&&state.group==='all'?'active':''}" data-group="all" ${!state.goal&&state.group==='all'?'aria-current="page"':''}><span class="nav-icon">▦</span><span class="nav-label">Все словари</span></button>`;
   let custom=false;
@@ -199,6 +212,11 @@ function showProfileSetup(){
   $('#nav-dashboard').disabled=true;$('#nav-settings').disabled=true;
 }
 function setupProfiles(){
+  $('#profile-link').onclick=e=>{
+    if(e.ctrlKey||e.metaKey||e.shiftKey||e.altKey)return;
+    e.preventDefault();
+    window.open(e.currentTarget.href,'_blank','popup,noopener');
+  };
   for(const prefix of ['setup','settings']){
     const form=$('#'+prefix+'-profile-form');
     form.onsubmit=async e=>{

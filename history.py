@@ -26,6 +26,54 @@ def vocabulary(voc,user_id,path=None):
         return dict(row)
 
 
+def day_seconds(user_id,voc,day,count):
+    """Only trust a complete list for one Moscow calendar day."""
+    data=core.api('get-stats-details-data',userId=user_id,gametype=f'voc-{voc}',
+                  fromDate=day,toDate=day,grouping='none')
+    races=data.get('list')
+    if not isinstance(races,list) or len(races)!=count:return None
+    seen=set()
+    seconds=0
+    for race in races:
+        if not isinstance(race,dict):return None
+        key=race.get('id')
+        duration=race.get('time')
+        if type(key) is not int or key in seen or core.day(race.get('date'))!=day:return None
+        if type(duration) is not int or duration<0:return None
+        seen.add(key)
+        seconds+=duration
+    return seconds
+
+
+def collect_times(collected,start,end,user_id,path,progress):
+    # Daily summaries have no duration. Reuse a verified day across goals
+    # while its count and speed statistics still match the site.
+    pending={}
+    with core.connect(path) as c:
+        for voc,(_,days) in collected.items():
+            if not days:continue
+            cached={r['day']:(r['races'],r['max_speed'],r['avg_speed']) for r in c.execute(
+                'SELECT * FROM app_training_days WHERE user_id=? AND voc_id=? AND day BETWEEN ? AND ?',
+                (user_id,voc,start,end))}
+            for d in days:
+                date=core.day(d['date'])
+                signature=(d['cnt'],d['max_speed'],d['avg_speed'])
+                if start<=date<=end and d['cnt']>0 and cached.get(date)!=signature:
+                    pending[voc,date]=signature
+    results=[]
+    for i,((voc,date),signature) in enumerate(pending.items()):
+        progress(message=f'Загрузка времени тренировок · словарь №{voc} · {date}',done=i,total=len(pending))
+        try:
+            seconds=day_seconds(user_id,voc,date,signature[0])
+        except (RuntimeError,OSError):
+            # The detailed endpoint may be unavailable even when daily stats work.
+            break
+        except (ValueError,TypeError,KeyError,OverflowError):
+            continue
+        if seconds is not None:results.append((user_id,voc,date,*signature,seconds))
+    return results,len(results)!=len(pending)
+
+
 def probe(voc,start,end,user_id):
     # This is the site's verified detailed-statistics endpoint. No inferred
     # fields or pagination contracts are treated as word-error evidence.
@@ -48,7 +96,7 @@ def sync_message(items,start,end):
     return f'Загружены данные о результатах заездов для {dictionaries} {period}.'
 
 
-def sync_vocs(identifiers,start,end,progress=lambda **kw:None,path=None,user_id=core.USER_ID,today=None,errors=False):
+def sync_vocs(identifiers,start,end,progress=lambda **kw:None,path=None,user_id=core.USER_ID,today=None,errors=False,training=False):
     profiles.get(user_id,path)
     start,end,effective=dates(start,end,today)
     ids=list(dict.fromkeys(identifiers))
@@ -79,8 +127,13 @@ def sync_vocs(identifiers,start,end,progress=lambda **kw:None,path=None,user_id=
             if details:items[voc]['name']=details['gametype']['name']
             elif voc in names:items[voc]['name']=names[voc]
         message=sync_message(list(items.values()),start,effective)
+        times=[]
+        if training:
+            times,incomplete=collect_times(collected,start,effective,user_id,path,progress)
+            if incomplete:message+=' Время тренировок загружено не полностью.'
         fetched=core.now()
         with core.connect(path) as c:
+            c.executemany('INSERT OR REPLACE INTO app_training_days VALUES(?,?,?,?,?,?,?)',times)
             c.execute('INSERT INTO app_raw VALUES(?,?,?,?)',(run,0,'overview',json.dumps(overview,ensure_ascii=False)))
             for voc,(details,days) in collected.items():
                 c.execute('DELETE FROM daily_stats WHERE user_id=? AND voc_id=? AND day>=? AND day<=?',(user_id,voc,start,effective))

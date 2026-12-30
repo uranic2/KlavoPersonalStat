@@ -50,7 +50,7 @@ def start_sync(gid,goal_id=None,user_id=core.USER_ID,voc_id=None,date_from=None,
                     if not any(r['id']==voc_id for r in d['rows']):raise ValueError('Словарь не входит в цель.')
                     start,end=d['period_from'],d['period_to']
                 else:start,end=(date_from,date_to) if date_from and date_to else core.period()
-                history.sync_vocs([voc_id],start,end,progress,user_id=user_id)
+                history.sync_vocs([voc_id],start,end,progress,user_id=user_id,training=goal_id is not None)
             elif goal_id is not None:goals.sync(goal_id,progress,user_id=user_id)
             else:core.sync(gid,progress,user_id=user_id)
         except Exception as exc:

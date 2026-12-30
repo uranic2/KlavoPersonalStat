@@ -191,6 +191,11 @@ def init_db(path=None):
         CREATE TABLE IF NOT EXISTS app_members(group_id INTEGER REFERENCES app_groups(id) ON DELETE CASCADE, voc_id INTEGER REFERENCES app_vocs(id), position INTEGER NOT NULL, PRIMARY KEY(group_id,voc_id));
         CREATE TABLE IF NOT EXISTS app_current(user_id INTEGER, voc_id INTEGER, record INTEGER, record_date TEXT, races INTEGER, avg_speed REAL, updated TEXT, fetched_at TEXT, PRIMARY KEY(user_id,voc_id));
         CREATE TABLE IF NOT EXISTS daily_stats(user_id INTEGER, voc_id INTEGER, day TEXT, max_speed INTEGER, avg_speed REAL, races INTEGER, fetched_at TEXT, PRIMARY KEY(user_id,voc_id,day));
+        CREATE TABLE IF NOT EXISTS app_training_days(
+            user_id INTEGER NOT NULL, voc_id INTEGER NOT NULL, day TEXT NOT NULL,
+            races INTEGER NOT NULL, max_speed INTEGER, avg_speed REAL,
+            seconds INTEGER NOT NULL CHECK(seconds>=0),
+            PRIMARY KEY(user_id,voc_id,day));
         CREATE TABLE IF NOT EXISTS app_runs(id INTEGER PRIMARY KEY, started_at TEXT, finished_at TEXT, group_id INTEGER, state TEXT, error TEXT, dictionaries INTEGER);
         CREATE TABLE IF NOT EXISTS app_raw(run_id INTEGER REFERENCES app_runs(id), voc_id INTEGER, kind TEXT, payload TEXT, PRIMARY KEY(run_id,voc_id,kind));
         CREATE INDEX IF NOT EXISTS app_members_voc ON app_members(voc_id);

@@ -159,7 +159,60 @@ class GoalTests(unittest.TestCase):
 
     def responses(self):
         sec=int(dt.datetime(2026,11,2,tzinfo=core.MSK).timestamp())
-        return [{'ok':1,'gametypes':{'voc-100001':{'name':'Test'}}},{'ok':1,'gametype':{'name':'Test'}},{'ok':1,'list':[dict(date={'sec':sec},max_speed=450,avg_speed=400,cnt=2)]}]
+        return [{'ok':1,'gametypes':{'voc-100001':{'name':'Test'}}},{'ok':1,'gametype':{'name':'Test'}},{'ok':1,'list':[dict(date={'sec':sec},max_speed=450,avg_speed=400,cnt=2)]},
+                {'ok':1,'list':[dict(id=i,date={'sec':sec},time=t) for i,t in [(1,71),(2,75)]]}]
+
+    def test_training_sums_all_races_and_reuses_verified_days(self):
+        gid=self.goal(speed=500)
+        with patch('core.api',side_effect=self.responses()) as api:
+            goals.sync(gid,path=self.db,today=self.today)
+        self.assertEqual(api.call_args_list[-1].kwargs,dict(userId=core.USER_ID,gametype='voc-100001',
+                         fromDate='2026-11-02',toDate='2026-11-02',grouping='none'))
+        data=self.data(gid)
+        self.assertEqual(data['rows'][0]['training_seconds'],146)
+        self.assertEqual(data['training_seconds'],146)
+        self.assertTrue(data['time_complete'])
+        self.assertEqual(data['counts']['done'],0)
+        with patch('core.api',side_effect=self.responses()[:3]) as api:
+            goals.sync(gid,path=self.db,today=self.today)
+        self.assertEqual(api.call_count,3)
+        changed=self.responses()
+        changed[2]['list'][0]['cnt']=3
+        with patch('core.api',side_effect=changed):
+            goals.sync(gid,path=self.db,today=self.today)
+        self.assertIsNone(self.data(gid)['training_seconds'])
+        self.assertFalse(self.data(gid)['time_complete'])
+
+    def test_duration_requires_complete_valid_day_and_preserves_summary(self):
+        gid=self.goal()
+        for invalid in [RuntimeError('not pro'),None,-1,True,'75']:
+            replies=self.responses()
+            if isinstance(invalid,Exception):replies[-1]=invalid
+            else:replies[-1]['list'][0]['time']=invalid
+            with patch('core.api',side_effect=replies):goals.sync(gid,path=self.db,today=self.today)
+            data=self.data(gid)
+            self.assertEqual(data['rows'][0]['month_races'],2)
+            self.assertIsNone(data['training_seconds'])
+            self.assertFalse(data['time_complete'])
+
+    def test_time_is_scoped_to_goal_period_and_profile_and_marks_partial_totals(self):
+        gid=self.goal(items=[dict(id=v,speed=320) for v in (100001,100002)])
+        self.assertIsNone(self.data(gid)['training_seconds'])
+        with core.connect(self.db) as c:
+            for voc in (100001,100002):
+                goals.cover(c,voc,'daily','2026-11-01','2026-11-03',core.now())
+        self.assertEqual(self.data(gid)['training_seconds'],0)
+        with core.connect(self.db) as c:
+            for user,voc,date,seconds in [(core.USER_ID,100001,'2026-11-01',90),(core.USER_ID,100001,'2026-11-03',70),
+                                          (core.USER_ID,100001,'2026-10-31',900),(999,100001,'2026-11-01',900),
+                                          (core.USER_ID,100002,'2026-11-03',60),(core.USER_ID,100002,'2026-11-02',None)]:
+                c.execute('INSERT INTO daily_stats VALUES(?,?,?,?,?,?,?)',(user,voc,date,350,350,1,core.now()))
+                if seconds:c.execute('INSERT INTO app_training_days VALUES(?,?,?,?,?,?,?)',(user,voc,date,1,350,350,seconds))
+        data=self.data(gid)
+        self.assertEqual([r['training_seconds'] for r in data['rows']],[160,60])
+        self.assertEqual(data['training_seconds'],220)
+        self.assertFalse(data['time_complete'])
+        self.assertEqual(data['timed_races'],3)
 
     def test_goal_sync_replaces_data_without_duplicates_and_preserves_on_error(self):
         gid=self.goal()

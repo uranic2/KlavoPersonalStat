@@ -16,9 +16,9 @@ function fixture(render=false){
     if(file==='app.js')code=code.replace(/\ninit\(\);\s*$/,'\n');
     run(code);
   }
-  if(!render)run(`configureTable=()=>{};renderTable=()=>{};`);
+  if(!render)run(`configureTable=()=>{};renderTable=()=>{};renderNavigation=()=>{};`);
   const request=run('request');
-  run(`renderNavigation=()=>{};renderSettings=()=>{};renderHeader=()=>{window.displayed=state.goalData?.goal.name||'group';};request=url=>mockRequest(url);`);
+  run(`renderSettings=()=>{};renderHeader=()=>{window.displayed=state.goalData?.goal.name||'group';};request=url=>mockRequest(url);`);
   const snapshot=()=>JSON.parse(run(`JSON.stringify({goal:state.goal,group:state.group,goalData:state.goalData,token:state.token,displayed:window.displayed,loading:state.viewLoading})`));
   return {ctx,run,node,storage,snapshot,request};
 }
@@ -28,6 +28,40 @@ function payload(url,id){
   return {goal:{id,name:'goal-'+id},rows:[{id}]};
 }
 function defer(){let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b;});return {promise,resolve,reject};}
+
+test('goal counters fill in proportion to done/total while group counters stay plain',()=>{
+  const f=fixture(true);
+  f.run(`state.goal='1';
+    state.catalog={goals:[{id:1,name:'First',done:28,total:32},{id:2,name:'Second',done:0,total:5}]};
+    state.data={groups:[{id:3,name:'Group',builtin:true,total:68}],rows:[]};
+    renderNavigation();`);
+  const [goals,groups]=f.node('#groups').innerHTML.split('<div class="nav-divider">СТАТИСТИКА</div>');
+  assert.doesNotMatch(goals,/nav-icon/);
+  assert.match(groups,/nav-icon/);
+  const counts=()=>[...f.node('#groups').innerHTML.matchAll(/<span class="nav-count">(.*?)<\/span>/g)].map(m=>m[1]);
+  assert.match(counts()[0],/width="87\.5%".*<\/svg>28\/32$/);
+  assert.match(counts()[1],/width="0%".*<\/svg>0\/5$/);
+  assert.equal(counts()[2],'68');
+  f.run('state.catalog.goals[0].done=32;renderNavigation();');
+  assert.match(counts()[0],/width="100%".*<\/svg>32\/32$/);
+  f.run('state.catalog.goals[1].total=0;renderNavigation();');
+  assert.match(counts()[1],/width="0%".*<\/svg>0\/0$/);
+});
+
+test('profile link shows only the current login and opens its Klavogonki page separately',()=>{
+  const f=fixture(),link=f.node('#profile-link');
+  f.run("setupProfiles();renderProfileLink({id:42,name:'Player'})");
+  assert.equal(link.textContent,'Player');
+  assert.equal(link.hidden,false);
+  assert.equal(link.href,'https://klavogonki.ru/u/#/42/stats/');
+  let opened;
+  f.ctx.window.open=(...args)=>{opened=args;};
+  link.onclick({currentTarget:link,preventDefault(){}});
+  assert.deepEqual(opened,[link.href,'_blank','popup,noopener']);
+  f.run('renderProfileLink({id:43,name:null})');
+  assert.equal(link.hidden,true);
+  assert.equal(link.textContent,'');
+});
 
 test('startup: retry an interrupted response body with a fresh timeout',async()=>{
   const f=fixture(),signals=[];
@@ -113,7 +147,7 @@ test('short names fall back to the original and remain searchable and escaped',(
   assert.equal(f.run(`esc('<img src=x onerror="test">')`),'&lt;img src=x onerror=&quot;test&quot;&gt;');
 });
 
-test('goal tables share rows while achieved list ignores filters and pagination',()=>{
+test('the goal table filters achieved rows and paginates them',()=>{
   const f=fixture(true);
   f.run(`state.data={rows:[]};state.goal='1';state.goalData={rows:[
     {id:1,name:'Full',short_name:'<Alias>',mode:'speed',speed:400,status:'done',status_label:'Достигнуто',record:900,record_date:'2026-10-01',achievement_speed:450,achievement_at:'2026-11-02',achievement_errors:null,achievement_source:'daily',complete:false},
@@ -121,18 +155,23 @@ test('goal tables share rows while achieved list ignores filters and pagination'
     {id:3,name:'Second',mode:'errors',speed:400,max_errors:0,status:'done',status_label:'Достигнуто',record:500,achievement_speed:400,achievement_at:'2026-11-02T23:30:00Z',achievement_errors:0,achievement_source:'race',complete:true}
   ]};configureTable();state.pageSize=1;`);
   f.node('#filter').value='all';f.run('renderTable()');
-  const main=f.node('#rows').innerHTML,done=f.node('#achieved-rows').innerHTML;
-  assert.equal((f.node('#table-head').innerHTML.match(/<th /g)||[]).length,7);
+  const main=f.node('#rows').innerHTML;
+  assert.equal((f.node('#table-head').innerHTML.match(/<th /g)||[]).length,8);
+  assert.match(f.node('#table-head').innerHTML,/data-sort="training_seconds">Время/);
+  assert.equal(f.node('#training-card').hidden,false);
   assert.doesNotMatch(f.node('#table-head').innerHTML,/month_max|best_speed|best_at/);
-  assert.ok(done.includes(main));assert.equal(f.node('#achieved-count').textContent,2);
+  assert.equal(f.node('#shown-count').textContent,3);
   assert.match(main,/900 зн\/мин/);assert.doesNotMatch(main,/01\.10\.2026/);assert.match(main,/Ошибки неизвестны/);assert.match(main,/Дневной максимум/);assert.match(main,/Лучший среди загруженных данных/);
   assert.match(main,/&lt;Alias&gt;/);assert.match(main,/title="Full"/);assert.match(main,/target="_blank" rel="noopener"/);
-  assert.match(done,/03\.11\.2026 · 0 ош\./); // Moscow date crosses midnight.
+  f.node('#filter').value='done';f.run('renderTable()');
+  assert.equal(f.node('#shown-count').textContent,2);
+  assert.equal(f.node('#rows').innerHTML,main);
+  f.run('state.page=1;renderTable()');
+  assert.match(f.node('#rows').innerHTML,/03\.11\.2026 · 0 ош\./); // Moscow date crosses midnight.
   f.node('#search').value='Pending';f.node('#filter').value='pending';f.run('renderTable()');
-  assert.match(f.node('#rows').innerHTML,/Pending/);assert.equal(f.node('#achieved-rows').innerHTML,done);
+  assert.match(f.node('#rows').innerHTML,/Pending/);
   f.run(`state.goal='2';state.goalData={rows:[]};configureTable();renderTable();`);
-  assert.equal(f.node('#achieved-count').textContent,0);assert.equal(f.node('#achieved-empty').hidden,false);assert.equal(f.node('#achieved-table').hidden,true);
-  f.run('state.goalData=null;configureTable();');assert.equal(f.node('#achieved-section').hidden,true);
+  assert.equal(f.node('#shown-count').textContent,0);assert.equal(f.node('#empty').hidden,false);
 });
 
 test('goal numeric sorting keeps missing records and achievements last in both directions',()=>{
@@ -183,25 +222,43 @@ test('race column distinguishes confirmed zero, partial counts and missing histo
   assert.equal(f.run('goalRaceCount({month_races:26,complete:false})'),26);
   const row=f.run(`goalRow({id:1,name:'Test',status:'partial',status_label:'Данные неполные',mode:'speed',month_races:26,complete:false})`);
   assert.match(row,/<td class="number race-count">26<\/td>/);
-  assert.equal((row.match(/<td[ >]/g)||[]).length,7);
+  assert.equal((row.match(/<td[ >]/g)||[]).length,8);
 });
 
-test('column preferences apply to both tables and reset hidden sorting',()=>{
+test('training time keeps hours over 24, distinguishes missing days and sorts by seconds',()=>{
+  const f=fixture(true);
+  assert.equal(f.run('trainingTime(90061)'),'25:01:01');
+  assert.equal(f.run('trainingTime(0)'),'00:00:00');
+  assert.equal(f.run('trainingTime(null)'),'—');
+  f.run(`state.data={};state.goalData={rows:[{id:1,name:'Unknown',training_seconds:null},{id:2,name:'Long',training_seconds:3601,time_complete:false},{id:3,name:'Short',training_seconds:65,time_complete:true}]};configureTable();state.sort='training_seconds';`);
+  f.node('#filter').value='all';f.run('renderTable()');
+  assert.match(f.node('#rows').innerHTML,/00:01:05.*01:00:01<small>Неполные данные<\/small>.*Unknown/);
+  f.run('state.goalData=null;configureTable()');
+  assert.equal(f.node('#training-card').hidden,true);
+});
+
+test('column preferences apply to the goal table and reset hidden sorting',()=>{
   const f=fixture(true);f.run(`state.goalData={rows:[{id:1,name:'Test',status:'done',status_label:'Достигнуто',record_date:'2026-10-01'}]};state.data={};`);f.node('#filter').value='all';
   f.run(`setGoalColumn('record_date',true)`);
-  assert.match(f.node('#rows').innerHTML,/01\.10\.2026/);assert.match(f.node('#achieved-rows').innerHTML,/01\.10\.2026/);
-  assert.equal((f.node('#table-head').innerHTML.match(/<th /g)||[]).length,8);
+  assert.match(f.node('#rows').innerHTML,/01\.10\.2026/);
+  assert.equal((f.node('#table-head').innerHTML.match(/<th /g)||[]).length,9);
   f.run(`state.sort='record_date';setGoalColumn('record_date',false);setGoalColumn('name',false)`);
   assert.equal(f.run('state.sort'),null);assert.equal(f.storage.get('klavo-goal-hidden-columns'),'["record_date"]');
   assert.equal(f.run(`visibleGoalColumns().some(([key])=>key==='name')`),true);
   assert.doesNotMatch(f.node('#rows').innerHTML,/01\.10\.2026/);
-  f.run(`setGoalColumn('actions',false)`);assert.doesNotMatch(f.node('#achieved-rows').innerHTML,/row-actions/);
+  f.run(`setGoalColumn('actions',false)`);assert.doesNotMatch(f.node('#rows').innerHTML,/row-actions/);
 });
 test('status counts decline correctly and aggregate-only evidence has no invented count',()=>{
   const f=fixture();for(const [n,label] of [[1,'1 раз'],[2,'2 раза'],[5,'5 раз'],[11,'11 раз'],[12,'12 раз'],[21,'21 раз'],[22,'22 раза'],[111,'111 раз']])assert.equal(f.run(`achievementStatus({status:'done',achievement_count:${n}})`),'Достигнуто '+label);
   const html=f.run(`goalRow({id:1,name:'Test',status:'done',status_label:'Достигнуто',record_in_period:true,achievement_count:2,achievement_count_complete:false,reason:'История неполна'})`);
   assert.match(html,/Количество по доступной истории/);assert.match(html,/data-tooltip="Личный рекорд в периоде"/);assert.doesNotMatch(html,/История неполна/);
   assert.equal(f.run(`achievementStatus({status:'done',status_label:'Достигнуто',achievement_count:null})`),'Достигнуто');
+});
+test('record star shares the achievement line with speed, before the details',()=>{
+  const f=fixture();
+  const row=flag=>f.run(`goalRow({id:1,name:'Test',status:'done',achievement_speed:421,achievement_at:'2026-12-30',achievement_errors:1,complete:true,record_in_period:${flag}})`);
+  assert.match(row(true),/<span class="achievement-line"><b>421 зн\/мин<\/b><span class="goal-record-badge tooltip"[^>]*>★<\/span><\/span><small>30\.12\.2026 · 1 ош\.<\/small>/);
+  assert.doesNotMatch(row(false),/goal-record-badge|★/);
 });
 test('record dates sort chronologically with unknown dates last',()=>{
   const f=fixture(true);f.node('#filter').value='all';f.run(`state.data={};state.goalData={rows:[{id:1,name:'Missing'},{id:2,name:'Earlier',record_date:'2025-12-31'},{id:3,name:'Later',record_date:'2026-01-01'}]};state.sort='record_date';`);

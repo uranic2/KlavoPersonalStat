@@ -212,9 +212,17 @@ def dashboard(identifier,path=None,today=None,user_id=core.USER_ID):
             dates=[dict(x) for x in conn.execute('SELECT * FROM app_coverage WHERE user_id=? AND voc_id=? AND date_to>=? AND date_from<=?',(user_id,voc,start,effective_end))] if phase!='future' else []
             daily=[x for x in dates if x['kind']=='daily'];complete,fetched=coverage(daily,start,effective_end) if phase!='future' else (False,None)
             r['complete']=complete;r['fetched_at']=fetched or max([x['fetched_at'] for x in dates],default=None)
-            days=conn.execute('SELECT * FROM daily_stats WHERE user_id=? AND voc_id=? AND day>=? AND day<=? ORDER BY max_speed DESC,day',(user_id,voc,start,effective_end)).fetchall() if phase!='future' else []
+            days=conn.execute('''SELECT d.*,t.seconds FROM daily_stats d
+                LEFT JOIN app_training_days t ON t.user_id=d.user_id AND t.voc_id=d.voc_id AND t.day=d.day
+                    AND t.races=d.races AND t.max_speed IS d.max_speed AND t.avg_speed IS d.avg_speed
+                WHERE d.user_id=? AND d.voc_id=? AND d.day BETWEEN ? AND ?
+                ORDER BY d.max_speed DESC,d.day''',(user_id,voc,start,effective_end)).fetchall() if phase!='future' else []
             if days:r.update(month_max=days[0]['max_speed'],month_date=days[0]['day'],month_races=sum(d['races'] for d in days))
             races=conn.execute('SELECT * FROM app_races WHERE user_id=? AND voc_id=? AND substr(at,1,10)>=? AND substr(at,1,10)<=? ORDER BY speed DESC,at,race_key',(user_id,voc,start,effective_end)).fetchall() if phase!='future' else []
+            timed=[d for d in days if d['races'] and d['seconds'] is not None]
+            r['timed_races']=sum(d['races'] for d in timed)
+            r['time_complete']=complete and r['timed_races']==r['month_races'] and len(races)<=r['month_races']
+            r['training_seconds']=sum(d['seconds'] for d in timed) if timed or r['time_complete'] else None
             eligible=[x for x in races if r['mode']=='speed' or (r['max_errors'] is not None and x['errors'] is not None and x['errors']<=r['max_errors'])]
             if r['mode']=='speed' and days:r.update(best_speed=days[0]['max_speed'],best_at=days[0]['day'],best_source='daily')
             if eligible:
@@ -255,7 +263,12 @@ def dashboard(identifier,path=None,today=None,user_id=core.USER_ID):
             maximum=min(candidates,key=lambda x:(-x[0],x[1][:10],0 if x[3]=='race' else 1,x[1],x[4])) if candidates else (None,None,None,None,'')
             r.update(achievement_speed=maximum[0],achievement_at=maximum[1],achievement_errors=maximum[2],achievement_source=maximum[3],period_complete=complete or race_complete)
         counts={key:sum(r['status']==key for r in rows) for key in STATUSES}
-    return {'goal':goal,'rows':rows,'period_from':start,'period_to':end,'phase':phase,'counts':counts,'percent':round(counts['done']/len(rows)*100,1) if rows else 0,'statuses':STATUSES}
+    time_complete=phase!='future' and all(r['time_complete'] for r in rows)
+    timed_races=sum(r['timed_races'] for r in rows)
+    seconds=sum(r['training_seconds'] or 0 for r in rows) if timed_races or time_complete else None
+    return {'goal':goal,'rows':rows,'period_from':start,'period_to':end,'phase':phase,'counts':counts,
+            'training_seconds':seconds,'time_complete':time_complete,'timed_races':timed_races,
+            'percent':round(counts['done']/len(rows)*100,1) if rows else 0,'statuses':STATUSES}
 
 
 def chunks(start,end,size=90):
@@ -268,4 +281,4 @@ def sync(identifier,progress=lambda **kw:None,path=None,today=None,user_id=core.
     import history
     data=dashboard(identifier,path,today,user_id)
     return history.sync_vocs([r['id'] for r in data['rows']],data['period_from'],data['period_to'],progress,path,user_id,today,
-                             errors=any(r['mode']=='errors' for r in data['rows']))
+                             errors=any(r['mode']=='errors' for r in data['rows']),training=True)
