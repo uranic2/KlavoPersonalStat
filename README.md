@@ -12,7 +12,7 @@ KlavoPersonalStat показывает, сколько времени вы тр�
 
 ## Установка и запуск
 
-[Скачать KlavoPersonalStat.zip](https://github.com/uranic2/KlavoPersonalStat/releases/latest/download/KlavoPersonalStat.zip) · [Все релизы](https://github.com/uranic2/KlavoPersonalStat/releases) · [Инструкции по сборке](RELEASES/README.md)
+[Скачать KlavoPersonalStat.zip](https://github.com/uranic2/KlavoPersonalStat/releases/latest/download/KlavoPersonalStat.zip) · [Три последних релиза](https://github.com/uranic2/KlavoPersonalStat/releases) · [Инструкции по сборке](RELEASES/README.md)
 
 В архиве находится папка `KlavoPersonalStat`. Приложение хранится в `APP/`, а при первом запуске рядом с ней создаётся `data/` для ваших результатов.
 

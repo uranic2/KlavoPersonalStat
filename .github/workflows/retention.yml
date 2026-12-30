@@ -1,0 +1,32 @@
+name: Keep three published releases
+
+on:
+  # Publications made with GITHUB_TOKEN do not trigger the release event.
+  workflow_run:
+    workflows: ['Publish KlavoPersonalStat']
+    types: [completed]
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency: release-retention
+
+jobs:
+  cleanup:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - name: Test release selection
+        run: python3 -m unittest discover -s RELEASES -p 'test_*.py'
+      - name: Remove older releases and assets, preserving tags and drafts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 RELEASES/retention.py --apply

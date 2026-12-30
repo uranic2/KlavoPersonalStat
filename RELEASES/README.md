@@ -1,14 +1,16 @@
 # Релизы KlavoPersonalStat
 
-[Последний выпуск](https://github.com/uranic2/KlavoPersonalStat/releases/latest) · [Все версии](https://github.com/uranic2/KlavoPersonalStat/releases) · [Запуски сборки](https://github.com/uranic2/KlavoPersonalStat/actions/workflows/release.yml)
+[Последний выпуск](https://github.com/uranic2/KlavoPersonalStat/releases/latest) · [Доступные релизы](https://github.com/uranic2/KlavoPersonalStat/releases) · [Запуски сборки](https://github.com/uranic2/KlavoPersonalStat/actions/workflows/release.yml)
 
 В этой папке хранятся [скрипт сборки](build.py) и описания версий. Архивы и контрольные суммы доступны в GitHub Releases.
 
-## Выпущенные версии
+## Хранение релизов
 
-| Версия | Описание | Файлы |
-| --- | --- | --- |
-| [v0.1.5](https://github.com/uranic2/KlavoPersonalStat/releases/tag/v0.1.5) | [Первый ZIP-выпуск и переход на APP](v0.1.5.md) | [ZIP](https://github.com/uranic2/KlavoPersonalStat/releases/download/v0.1.5/KlavoPersonalStat.zip) · [SHA-256](https://github.com/uranic2/KlavoPersonalStat/releases/download/v0.1.5/KlavoPersonalStat.zip.sha256) |
+GitHub хранит **три последних опубликованных релиза** по дате публикации, включая предварительные выпуски. После успешной сборки или ручной публикации [задача очистки](../.github/workflows/retention.yml) удаляет более старые релизы вместе с приложенными файлами. Черновики, Git-теги и исходный код сохраняются.
+
+Чтобы посмотреть список кандидатов на удаление, выполните `python RELEASES/retention.py` в корне клона с авторизованным GitHub CLI. Без флага `--apply` команда только показывает список.
+
+[Инструкция по переходу на APP с версии 0.1.4](v0.1.5.md)
 
 ## Сборка на своём компьютере
 
@@ -16,7 +18,7 @@
 
 ## Публикация на GitHub
 
-1. При необходимости добавьте описание в `RELEASES/vX.Y.Z.md` и обновите таблицу выше. Если файла описания нет, GitHub сформирует примечания автоматически.
+1. При необходимости добавьте описание в `RELEASES/vX.Y.Z.md`. Если файла описания нет, GitHub сформирует примечания автоматически.
 2. Закоммитьте изменения. Проверьте номер в [APP/VERSION](../APP/VERSION) после коммита, поскольку Git увеличивает версию при включённом хуке.
 3. Из корня проекта в PowerShell отправьте готовый коммит и тег для этой версии.
 
