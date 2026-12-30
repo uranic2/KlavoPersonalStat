@@ -285,8 +285,49 @@ function renderTable(){
   document.querySelectorAll('th').forEach(th=>th.removeAttribute('aria-sort'));
   if(state.sort)document.querySelector(`[data-sort="${state.sort}"]`).parentElement.setAttribute('aria-sort',state.direction===1?'ascending':'descending');
 }
+let installing=false;
+function setupUpdates(){
+  const check=$('#update-check'),install=$('#update-install'),notes=$('#update-notes'),status=$('#update-status');
+  let version;
+  check.onclick=async()=>{
+    check.disabled=true;install.hidden=true;notes.hidden=true;
+    status.textContent='Проверяем последний выпуск на GitHub…';
+    try{
+      const release=await request('/api/update/check',{});
+      if(!release.available){
+        status.textContent=release.current===release.latest?'Установлена последняя версия.':
+          'Установленная версия новее последнего выпуска на GitHub.';
+        return;
+      }
+      version=release.latest;
+      notes.href='https://github.com/uranic2/KlavoPersonalStat/releases/tag/v'+version;
+      notes.hidden=false;install.hidden=false;
+      install.textContent='Установить v'+version;
+      status.textContent='Доступна версия '+version+'. Перед установкой сохраним копию базы и настроек. Приложение перезапустится.';
+    }catch(exc){status.textContent=exc.message;}
+    finally{check.disabled=false;}
+  };
+  install.onclick=async()=>{
+    if(!version||installing)return;
+    installing=check.disabled=install.disabled=true;
+    status.textContent='Проверяем архив и создаём резервную копию. Дождитесь перезапуска…';
+    try{
+      const result=await request('/api/update/install',{version});
+      status.textContent='Версия '+result.version+' установлена. Перезапускаем приложение…';
+      for(let i=0;i<30;i++){
+        await new Promise(resolve=>setTimeout(resolve,500));
+        try{
+          const res=await fetch('/api/bootstrap',{signal:AbortSignal.timeout(1200)});
+          if(res.ok&&(await res.json()).token!==state.token){location.reload();return;}
+        }catch{}
+      }
+      status.textContent='Сервер пока не отвечает. Запустите APP/start.cmd и обновите страницу.';
+    }catch(exc){status.textContent=exc.message;}
+    finally{installing=check.disabled=install.disabled=false;}
+  };
+}
 async function poll(){
-  if(state.polling)return;state.polling=true;
+  if(state.polling||installing)return;state.polling=true;
   try{
     const job=await request('/api/status');
     const wasRunning=state.jobRunning;state.jobRunning=job.running;
@@ -385,7 +426,7 @@ function setupProfiles(){
 async function init(){
   try{
     if(typeof setupGoals!=='function'||typeof setupDetails!=='function')throw new Error('Не удалось загрузить файлы интерфейса.');
-    setupTheme();setupGoals();setupDetails();setupProfiles();
+    setupTheme();setupGoals();setupDetails();setupProfiles();setupUpdates();
     const bootstrap=await request('/api/bootstrap');
     state.token=bootstrap.token;
     if(!bootstrap.profile){showProfileSetup();return;}

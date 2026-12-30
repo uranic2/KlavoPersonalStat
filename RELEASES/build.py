@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DIST = ROOT / 'RELEASES' / 'dist'
 FILES = (
     'VERSION', 'start.cmd', 'server.py', 'core.py', 'goals.py', 'history.py',
-    'profiles.py', 'vocabulary.py', 'config/builtin_groups.json', 'config/builtin_templates.json',
+    'profiles.py', 'vocabulary.py', 'updates.py', 'config/builtin_groups.json', 'config/builtin_templates.json',
     'static/index.html', 'static/favicon.svg', 'static/style.css',
     'static/app.js', 'static/details-ui.js', 'static/goals-ui.js',
 )

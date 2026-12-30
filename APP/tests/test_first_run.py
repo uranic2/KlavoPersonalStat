@@ -6,6 +6,7 @@ import threading
 import unittest
 from unittest.mock import patch
 from urllib.request import Request,urlopen
+from urllib.error import HTTPError
 
 import core
 import goals
@@ -141,6 +142,23 @@ class FirstRunTests(unittest.TestCase):
                 self.assertTrue(response.will_close)
                 response.read()
             finally:client.close();http.shutdown();http.server_close();thread.join()
+
+    def test_application_update_requires_local_token_and_idle_server(self):
+        http=server.ThreadingHTTPServer(('127.0.0.1',0),server.Handler)
+        thread=threading.Thread(target=http.serve_forever,daemon=True)
+        thread.start()
+        endpoint=f'http://127.0.0.1:{http.server_port}/api/update/install'
+        try:
+            with patch('server.updates.install') as install,server.LOCK:
+                req=Request(endpoint,data=b'{"version":"9.9.9"}')
+                with self.assertRaises(HTTPError) as forbidden:urlopen(req)
+                self.assertEqual(forbidden.exception.code,403)
+                req.add_header('X-Klavo-Token',server.TOKEN)
+                with self.assertRaises(HTTPError) as busy:urlopen(req)
+                self.assertEqual(busy.exception.code,409)
+                install.assert_not_called()
+        finally:
+            http.shutdown();http.server_close();thread.join()
 
 
 if __name__=='__main__':unittest.main()

@@ -211,6 +211,12 @@ body:has(dialog.chart-expanded[open]){overflow:hidden}
 #activity-chart{font-variant-numeric:tabular-nums}
 .activity-legend{display:flex;flex-wrap:wrap;gap:6px 24px;margin:16px 0;font-size:13px}
 .activity-legend b{margin-left:5px}
+.app-updates{justify-content:space-between;flex-wrap:wrap}
+.app-updates>div:first-child{flex:1 1 270px}
+.app-updates h2{font-size:14px;margin:0 0 6px}
+.app-updates p,.app-updates a{font-size:12px;line-height:1.55;margin:0}
+.app-updates p{color:var(--muted);overflow-wrap:anywhere}
+.app-updates a{color:var(--green)}
 .line-key{display:inline-block;width:20px;vertical-align:middle;border-top:2px solid}
 .series-1 .line-key{border-top-style:dashed}
 .series-0{color:var(--green)}

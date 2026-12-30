@@ -4,8 +4,10 @@ import csv
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
 import json
+import os
 import secrets
 import socket
+import sys
 import threading
 from urllib.parse import parse_qs, urlparse
 import webbrowser
@@ -15,6 +17,7 @@ import goals
 import vocabulary
 import profiles
 import history
+import updates
 
 ACTIVE_USER=core.USER_ID
 
@@ -168,6 +171,24 @@ class Handler(BaseHTTPRequestHandler):
         if len(payload)!=length:return reject('Incomplete request',400)
         try:
             body=json.loads(payload)
+            if self.path=='/api/update/check':
+                return self.send(updates.check())
+            if self.path=='/api/update/install':
+                if not LOCK.acquire(blocking=False):
+                    return self.send({'error':'Дождитесь завершения загрузки статистики или другого обновления.'},409)
+                try:
+                    installed=updates.install(body.get('version'))
+                except Exception:
+                    LOCK.release()
+                    raise
+                # Block new writes until the replacement server starts.
+                self.server.restart=True
+                self.close_connection=True
+                try:
+                    self.send(installed,extra={'Connection':'close'})
+                finally:
+                    self.server.shutdown()
+                return
             if self.path=='/api/profile/select':
                 if not LOCK.acquire(blocking=False):return self.send({'error':'Дождитесь завершения обновления.'},409)
                 try:
@@ -224,6 +245,8 @@ def main():
     try:server.serve_forever()
     except KeyboardInterrupt:pass
     finally:server.server_close()
+    if getattr(server,'restart',False):
+        os.execv(sys.executable,[sys.executable,str(core.ROOT/'server.py'),'--port',str(args.port),'--no-browser'])
 
 
 if __name__=='__main__':main()
