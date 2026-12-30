@@ -160,6 +160,10 @@ main:has(#dashboard-view:not([hidden])) .topline{padding-bottom:10px;border:0}
 #refresh-activity span{font-size:18px;color:var(--green)}
 .activity-value{display:flex;gap:9px;justify-content:center;align-items:baseline;line-height:1.75;font-size:16px}
 .activity-value strong{font-weight:600}
+.activity-value[data-metric="errors"]{flex-direction:column;align-items:center;gap:1px;line-height:1.35;padding:3px 0;font-size:12px}
+.activity-value[data-metric="errors"] strong{font-size:16px}
+.error-comparison{color:var(--muted)}
+.error-comparison .activity-delta{white-space:nowrap;margin-left:4px}
 .activity-value:hover,#refresh-activity:hover,.activity-bars button.selected{background:#7895ad20}
 .activity-delta{font-size:12px;color:var(--muted);font-weight:600}
 .activity-delta.gain{color:var(--green)}
@@ -169,6 +173,8 @@ main:has(#dashboard-view:not([hidden])) .topline{padding-bottom:10px;border:0}
 @container (max-width:660px){
   .activity-head,.activity-row{grid-template-columns:110px repeat(3,minmax(0,1fr))}
   .activity-value{flex-direction:column;align-items:center;gap:0;line-height:1.35;padding:3px 0;font-size:14px}
+  .activity-value[data-metric="errors"] strong{font-size:14px}
+  .activity-value[data-metric="errors"] strong,.error-comparison .activity-delta{display:block;margin-left:0}
   .activity-row>span{padding:0}
   #refresh-activity{padding:0}
 }

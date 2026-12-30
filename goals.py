@@ -64,7 +64,22 @@ def evidence(conn,voc,details,user_id=core.USER_ID):
         errors=msg.get('errors')
         if not isinstance(errors,int) or isinstance(errors,bool) or errors<0:errors=None
         at=dt.datetime.fromtimestamp(post['date']['sec'],core.MSK).isoformat()
-        conn.execute('INSERT OR REPLACE INTO app_races VALUES(?,?,?,?,?,?,?)',(user_id,voc,str(msg['record_id']),at,msg['speed'],errors,'record'))
+        # A journal entry can omit errors or use the publication time. Keep
+        # the original race timestamp and error count when already available.
+        conn.execute('''INSERT INTO app_races VALUES(?,?,?,?,?,?,?)
+            ON CONFLICT(user_id,voc_id,race_key) DO UPDATE SET
+                at=excluded.at,speed=excluded.speed,errors=COALESCE(excluded.errors,app_races.errors)
+            WHERE app_races.source='record' ''',(user_id,voc,str(msg['record_id']),at,msg['speed'],errors,'record'))
+
+
+def races_match_days(days,races):
+    """Only mark the full period verified when each day's races agree."""
+    grouped={}
+    for race in races:
+        if race['errors'] is None or race['speed'] is None:return False
+        grouped.setdefault(race['at'][:10],[]).append(race['speed'])
+    return ({date:(len(speeds),max(speeds)) for date,speeds in grouped.items()}==
+            {d['day']:(d['races'],d['max_speed']) for d in days if d['races']})
 
 
 def list_goals(conn,user_id=core.USER_ID,template=False):
@@ -233,6 +248,7 @@ def dashboard(identifier,path=None,today=None,user_id=core.USER_ID):
                     r.update(best_speed=best['speed'],best_errors=best['errors'],best_at=best['at'],best_source='race')
             if races and (r['month_max'] is None or races[0]['speed']>r['month_max']):r.update(month_max=races[0]['speed'],month_date=races[0]['at'][:10])
             race_complete,_=coverage([x for x in dates if x['kind']=='races'],start,effective_end)
+            if complete and races_match_days(days,races):race_complete=True
             r['achievement_complete']=race_complete or (r['mode']=='speed' and complete)
             configured=r['speed'] is not None and (r['mode']=='speed' or r['max_errors'] is not None)
             if not configured:status='unconfigured'
@@ -243,8 +259,7 @@ def dashboard(identifier,path=None,today=None,user_id=core.USER_ID):
             elif not days and not races:status='empty'
             elif r['mode']=='errors' and not race_complete:
                 status='unverifiable'
-                capability=conn.execute('SELECT error FROM app_capabilities WHERE user_id=? AND voc_id=?',(user_id,voc)).fetchone()
-                r['reason']=('Для загрузки отдельных заездов сайт требует Premium.' if capability['error']=='not pro' else capability['error']) if capability and capability['error'] else 'В сохранённых данных нет полной истории заездов для проверки ошибок. Нажмите «Обновить».'
+                r['reason']='В сохранённых данных нет полной истории заездов для проверки ошибок. Нажмите «Обновить».'
             else:status='pending'
             matched={x['race_key'] for x in eligible if configured and x['speed']>=r['speed']}
             r['achievement_count']=len(matched) if matched or (race_complete and status!='done') else None

@@ -344,12 +344,23 @@ test('sync progress retains its counter and failures never show the success pane
 
 test('profile metrics show signed comparisons and open the selected daily graph',()=>{
   const f=fixture();
-  const sample=(day,seconds,dictionaries)=>({start:day,end:day,seconds,dictionaries,days:[{day,seconds,dictionaries}]});
-  const period={current:sample('2026-12-30',100,2),previous:sample('2026-12-29',10,4)};
+  const sample=(day,seconds,dictionaries,races,errors,error_rate)=>({start:day,end:day,seconds,dictionaries,races,errors,error_rate,days:[{day,seconds,dictionaries,races,errors,error_rate}]});
+  const period={current:sample('2026-12-30',100,2,15,20,1.37),previous:sample('2026-12-29',10,4,8,12,2.74)};
   f.ctx.activity={periods:{day:period,week:period,month:period},synced_at:'2026-12-30T12:00:00+03:00'};
   f.run('state.data={activity};renderActivity(activity)');
   const html=f.node('#activity-values').innerHTML;
-  assert.equal((html.match(/data-metric=/g)||[]).length,6);
+  assert.equal((html.match(/data-metric=/g)||[]).length,12);
+  assert.equal((html.match(/data-metric="errors"/g)||[]).length,3);
+  assert.match(html,/1,37%<\/strong> \(20 ош\.\)/);
+  assert.match(html,/Было 2,74% .*?gain">−1,37 п\.п\.</);
+  assert.match(f.run("activityDelta('errors',2.92,2.32)"),/loss">\+0,60 п\.п\.</);
+  assert.doesNotMatch(f.run("activityDelta('errors',3,3)"),/gain|loss/);
+  assert.doesNotMatch(f.run("activityDelta('errors',2.3201,2.3202)"),/gain|loss/);
+  assert.equal(f.run("activityValue('errors',0)"),'0,00%');
+  assert.equal(f.run("activityValue('errors',null)"),'—');
+  assert.equal(f.run("activityDelta('errors',null,9)"),'');
+  assert.equal((html.match(/data-metric="races"/g)||[]).length,3);
+  assert.match(html,/gain">\+7</);
   assert.match(html,/gain">\+01:30/);
   assert.match(html,/loss">−2/);
   assert.equal(f.run("activityDelta('seconds',null,10)"),'');
@@ -360,4 +371,21 @@ test('profile metrics show signed comparisons and open the selected daily graph'
   assert.match(f.node('#activity-title').textContent,/Время тренировок/);
   assert.match(f.node('#activity-point').textContent,/30.12.2026 · 00:01:40.*29.12.2026 · 00:00:10/);
   assert.equal((f.node('#activity-chart').innerHTML.match(/<rect /g)||[]).length,2);
+  f.node('#activity-values').onclick({target:{closest:()=>({dataset:{period:'day',metric:'races'}})}});
+  assert.equal(f.node('#activity-title').textContent,'Количество заездов · Сегодня');
+  assert.match(f.node('#activity-point').textContent,/30.12.2026 · 15.*29.12.2026 · 8/);
+  assert.match(f.node('#activity-chart').innerHTML,/завершённых заездов/);
+  f.node('#activity-values').onclick({target:{closest:()=>({dataset:{period:'day',metric:'errors'}})}});
+  assert.equal(f.node('#activity-title').textContent,'Средний процент ошибок · Сегодня');
+  assert.match(f.node('#activity-point').textContent,/30.12.2026 · 1,37%.*29.12.2026 · 2,74%.*−1,37 п\.п\./);
+  const chart=f.node('#activity-chart').innerHTML;
+  assert.match(chart,/<b>2,74%<\/b>/);
+  assert.match(chart,/class="activity-scale"><span>2,74%<\/span><span>0,00%/);
+  assert.match(chart,/height="50%".*height="100%"/);
+  period.previous.error_rate=null;
+  period.previous.days[0].error_rate=null;
+  f.run("renderActivity(activity);showActivityChart('day','errors')");
+  assert.match(f.node('#activity-values').innerHTML,/Было —\s*<\/span>/);
+  assert.match(f.node('#activity-chart').innerHTML,/bar-missing/);
+  assert.doesNotMatch(f.node('#activity-point').textContent,/п\.п\./);
 });

@@ -27,7 +27,7 @@ class GoalTests(unittest.TestCase):
 
     def daily(self,speed=400,complete=True):
         with core.connect(self.db) as c:
-            c.execute('INSERT OR REPLACE INTO daily_stats VALUES(?,?,?,?,?,?,?)',(core.USER_ID,100001,'2026-11-02',speed,speed,1,'2026-11-03T10:00:00+03:00'))
+            c.execute('INSERT OR REPLACE INTO daily_stats(user_id,voc_id,day,max_speed,avg_speed,races,fetched_at) VALUES(?,?,?,?,?,?,?)',(core.USER_ID,100001,'2026-11-02',speed,speed,1,'2026-11-03T10:00:00+03:00'))
             if complete:goals.cover(c,100001,'daily','2026-11-01','2026-11-03','2026-11-03T10:00:00+03:00')
 
     def race(self,key,speed,errors,at='2026-11-02T12:00:00+03:00'):
@@ -132,7 +132,7 @@ class GoalTests(unittest.TestCase):
         self.race(2,450,0,'2026-11-04T00:00:00+03:00')
         profiles.create(999,self.db)
         with core.connect(self.db) as c:
-            c.execute('INSERT INTO daily_stats VALUES(?,?,?,?,?,?,?)',(999,100002,'2026-11-02',999,999,1,core.now()))
+            c.execute('INSERT INTO daily_stats(user_id,voc_id,day,max_speed,avg_speed,races,fetched_at) VALUES(?,?,?,?,?,?,?)',(999,100002,'2026-11-02',999,999,1,core.now()))
             c.execute('INSERT INTO app_races VALUES(?,?,?,?,?,?,?)',(999,100003,'1','2026-11-03T23:59:59+03:00',999,0,'test'))
         for today,expected in [
             (self.today,{fixed:1,errors:0,unconfigured:0,future:0,rolling:0}),
@@ -160,7 +160,43 @@ class GoalTests(unittest.TestCase):
     def responses(self):
         sec=int(dt.datetime(2026,11,2,tzinfo=core.MSK).timestamp())
         return [{'ok':1,'gametypes':{'voc-100001':{'name':'Test'}}},{'ok':1,'gametype':{'name':'Test'}},{'ok':1,'list':[dict(date={'sec':sec},max_speed=450,avg_speed=400,cnt=2)]},
-                {'ok':1,'list':[dict(id=i,date={'sec':sec},time=t) for i,t in [(1,71),(2,75)]]}]
+                {'ok':1,'list':[dict(id=i,date={'sec':sec},time=t,speed=s,errors=e) for i,t,s,e in [(1,71,450,3),(2,75,350,0)]]}]
+
+    def test_existing_time_does_not_hide_missing_races_and_journal_cannot_erase_errors(self):
+        gid=self.goal('errors',340,0)
+        with core.connect(self.db) as c:
+            c.execute('INSERT INTO app_training_days VALUES(?,?,?,?,?,?,?)',
+                      (core.USER_ID,100001,'2026-11-02',2,450,400,146))
+        with patch('core.api',side_effect=self.responses()) as api:
+            goals.sync(gid,path=self.db,today=self.today)
+        self.assertEqual(api.call_args_list[-1].kwargs['grouping'],'none')
+        row=self.data(gid)['rows'][0]
+        self.assertEqual((row['achievement_speed'],row['achievement_errors']),(450,3))
+        self.assertEqual((row['best_speed'],row['best_errors'],row['achievement_count']),(350,0,1))
+        self.assertTrue(row['achievement_count_complete'])
+        self.assertEqual(row['status'],'done')
+        replies=self.responses()[:3]
+        replies[1]['journal']=[dict(date=replies[2]['list'][0]['date'],message=dict(record_id=1,speed=450))]
+        with patch('core.api',side_effect=replies):
+            goals.sync(gid,path=self.db,today=self.today)
+        self.assertEqual(self.data(gid)['rows'][0]['achievement_errors'],3)
+        with core.connect(self.db) as c:
+            self.assertEqual(c.execute('SELECT COUNT(*) FROM app_races WHERE voc_id=100001').fetchone()[0],2)
+
+    def test_missing_errors_are_retried_without_losing_valid_time(self):
+        gid=self.goal('errors',400,0)
+        replies=self.responses()
+        replies[-1]['list'][0]['errors']=False
+        with patch('core.api',side_effect=replies):goals.sync(gid,path=self.db,today=self.today)
+        row=self.data(gid)['rows'][0]
+        self.assertEqual(row['training_seconds'],146)
+        self.assertIsNone(row['achievement_errors'])
+        self.assertEqual(row['status'],'unverifiable')
+        with patch('core.api',side_effect=self.responses()):goals.sync(gid,path=self.db,today=self.today)
+        row=self.data(gid)['rows'][0]
+        self.assertEqual(row['achievement_errors'],3)
+        self.assertEqual(row['status'],'pending')
+        self.assertTrue(row['achievement_count_complete'])
 
     def test_training_sums_all_races_and_reuses_verified_days(self):
         gid=self.goal(speed=500)
@@ -206,7 +242,7 @@ class GoalTests(unittest.TestCase):
             for user,voc,date,seconds in [(core.USER_ID,100001,'2026-11-01',90),(core.USER_ID,100001,'2026-11-03',70),
                                           (core.USER_ID,100001,'2026-10-31',900),(999,100001,'2026-11-01',900),
                                           (core.USER_ID,100002,'2026-11-03',60),(core.USER_ID,100002,'2026-11-02',None)]:
-                c.execute('INSERT INTO daily_stats VALUES(?,?,?,?,?,?,?)',(user,voc,date,350,350,1,core.now()))
+                c.execute('INSERT INTO daily_stats(user_id,voc_id,day,max_speed,avg_speed,races,fetched_at) VALUES(?,?,?,?,?,?,?)',(user,voc,date,350,350,1,core.now()))
                 if seconds:c.execute('INSERT INTO app_training_days VALUES(?,?,?,?,?,?,?)',(user,voc,date,1,350,350,seconds))
         data=self.data(gid)
         self.assertEqual([r['training_seconds'] for r in data['rows']],[160,60])

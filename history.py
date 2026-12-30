@@ -1,5 +1,6 @@
 """Shared profile-scoped collection, daily charts and honest word analysis."""
 from collections import Counter
+from dataclasses import dataclass, field
 import datetime as dt
 from html import unescape
 import json
@@ -26,56 +27,81 @@ def vocabulary(voc,user_id,path=None):
         return dict(row)
 
 
-def day_seconds(user_id,voc,day,count):
-    """Only trust a complete list for one Moscow calendar day."""
-    data=core.api('get-stats-details-data',userId=user_id,gametype=f'voc-{voc}',
-                  fromDate=day,toDate=day,grouping='none')
-    races=data.get('list')
-    if not isinstance(races,list) or len(races)!=count:return None
+def parse_day(races,user_id,voc,day,signature):
+    """Validate identities and dates before accepting either time or errors."""
+    count,maximum,_=signature
+    if not isinstance(races,list) or len(races)!=count:return None,[]
     seen=set()
     seconds=0
+    details=[]
     for race in races:
-        if not isinstance(race,dict):return None
+        if not isinstance(race,dict):return None,[]
         key=race.get('id')
-        duration=race.get('time')
-        if type(key) is not int or key in seen or core.day(race.get('date'))!=day:return None
-        if type(duration) is not int or duration<0:return None
+        date=race.get('date')
+        if type(key) is not int or key in seen or not isinstance(date,dict) or core.day(date)!=day:return None,[]
         seen.add(key)
-        seconds+=duration
-    return seconds
+        duration=race.get('time')
+        if type(duration) is not int or duration<0:seconds=None
+        elif seconds is not None:seconds+=duration
+        speed,errors=race.get('speed'),race.get('errors')
+        if type(speed) is not int or speed<0 or type(errors) is not int or errors<0:continue
+        at=dt.datetime.fromtimestamp(date['sec'],core.MSK).isoformat()
+        details.append((user_id,voc,str(key),at,speed,errors,'detail'))
+    if len(details)==count and count and max(r[4] for r in details)!=maximum:
+        return None,[]
+    return seconds,details
 
 
-def collect_times(collected,start,end,user_id,path,progress,include_profile=False):
-    # Daily summaries have no duration. Reuse a verified day across goals
-    # while its count and speed statistics still match the site.
-    pending={}
+def pending_details(collected,start,end,user_id,path,include_profile=False):
+    # A cached duration from older versions does not imply known error counts.
+    expected={}
     with core.connect(path) as c:
         if include_profile:
             for r in core.training_days(c,user_id,start,end):
-                if r['voc_id'] not in collected and r['seconds'] is None:
-                    pending[r['voc_id'],r['day']]=(r['races'],r['max_speed'],r['avg_speed'])
+                if r['voc_id'] not in collected:
+                    expected[r['voc_id'],r['day']]=(r['races'],r['max_speed'],r['avg_speed'])
         for voc,(_,days) in collected.items():
-            if not days:continue
-            cached={r['day']:(r['races'],r['max_speed'],r['avg_speed']) for r in c.execute(
-                'SELECT * FROM app_training_days WHERE user_id=? AND voc_id=? AND day BETWEEN ? AND ?',
-                (user_id,voc,start,end))}
             for d in days:
                 date=core.day(d['date'])
-                signature=(d['cnt'],d['max_speed'],d['avg_speed'])
-                if start<=date<=end and d['cnt']>0 and cached.get(date)!=signature:
-                    pending[voc,date]=signature
-    results=[]
+                if start<=date<=end and d['cnt']>0:
+                    expected[voc,date]=(d['cnt'],d['max_speed'],d['avg_speed'])
+        if not expected:return {}
+        timed={(r['voc_id'],r['day']):(r['races'],r['max_speed'],r['avg_speed']) for r in c.execute(
+            'SELECT * FROM app_training_days WHERE user_id=? AND day BETWEEN ? AND ?',(user_id,start,end))}
+        known=core.daily_error_totals(c,user_id,start,end)
+    return {k:s for k,s in expected.items() if timed.get(k)!=s or (*k,*s[:2]) not in known}
+
+
+@dataclass
+class RaceBatch:
+    times:list=field(default_factory=list)
+    races:list=field(default_factory=list)
+    incomplete:bool=False
+
+    def add(self,races,user_id,voc,date,signature):
+        seconds,details=parse_day(races,user_id,voc,date,signature)
+        if seconds is not None:self.times.append((user_id,voc,date,*signature,seconds))
+        self.races.extend(details)
+        if seconds is None or len(details)!=signature[0]:self.incomplete=True
+
+    def save(self,c):
+        c.executemany('INSERT OR REPLACE INTO app_training_days VALUES(?,?,?,?,?,?,?)',self.times)
+        c.executemany('INSERT OR REPLACE INTO app_races VALUES(?,?,?,?,?,?,?)',self.races)
+
+
+def collect_details(collected,start,end,user_id,path,progress,include_profile=False):
+    pending=pending_details(collected,start,end,user_id,path,include_profile)
+    batch=RaceBatch()
     for i,((voc,date),signature) in enumerate(pending.items()):
-        progress(message=f'Загрузка времени тренировок · словарь №{voc} · {date}',done=i,total=len(pending))
+        progress(message=f'Загрузка времени и ошибок · словарь №{voc} · {date}',done=i,total=len(pending))
         try:
-            seconds=day_seconds(user_id,voc,date,signature[0])
-        except (RuntimeError,OSError):
-            # The detailed endpoint may be unavailable even when daily stats work.
-            break
-        except (ValueError,TypeError,KeyError,OverflowError):
-            continue
-        if seconds is not None:results.append((user_id,voc,date,*signature,seconds))
-    return results,len(results)!=len(pending)
+            data=core.api('get-stats-details-data',userId=user_id,gametype=f'voc-{voc}',
+                          fromDate=date,toDate=date,grouping='none')
+            batch.add(data.get('list'),user_id,voc,date,signature)
+        except (RuntimeError,OSError,ValueError,TypeError,KeyError,OverflowError) as exc:
+            batch.incomplete=True
+            if 'not pro' in str(exc) or isinstance(exc,OSError):break
+    return batch
 
 
 def save_days(c,user_id,voc,days,start,end,fetched):
@@ -83,7 +109,9 @@ def save_days(c,user_id,voc,days,start,end,fetched):
     for d in days:
         date=core.day(d['date'])
         if start<=date<=end:
-            c.execute('INSERT OR REPLACE INTO daily_stats VALUES(?,?,?,?,?,?,?)',(user_id,voc,date,d['max_speed'],d['avg_speed'],d['cnt'],fetched))
+            c.execute('''INSERT OR REPLACE INTO daily_stats
+                (user_id,voc_id,day,max_speed,avg_speed,races,fetched_at,avg_errors) VALUES(?,?,?,?,?,?,?,?)''',
+                (user_id,voc,date,d['max_speed'],d['avg_speed'],d['cnt'],fetched,core.error_rate(d)))
     goals.cover(c,voc,'daily',start,end,fetched,user_id)
 
 
@@ -97,13 +125,15 @@ def sync_activity(progress=lambda **kw:None,path=None,user_id=core.USER_ID,today
     overview=core.api('get-stats-overview',userId=user_id)['gametypes']
     refresh=[]
     with core.connect(path) as c:
+        missing_rates={r[0] for r in c.execute('''SELECT DISTINCT voc_id FROM daily_stats
+            WHERE user_id=? AND day BETWEEN ? AND ? AND races>0 AND avg_errors IS NULL''',(user_id,start,end))}
         for key,entry in overview.items():
             if not re.fullmatch(r'voc-\d+',key):continue
             voc=int(key[4:])
             updated=(entry.get('info') or {}).get('updated') or ''
             if updated and updated[:10]<start:continue
             # Combining older ranges can miss races run after a mid-day refresh.
-            if updated and c.execute("""SELECT 1 FROM app_coverage WHERE user_id=? AND voc_id=?
+            if voc not in missing_rates and updated and c.execute("""SELECT 1 FROM app_coverage WHERE user_id=? AND voc_id=?
                 AND kind='daily' AND date_from<=? AND date_to>=? AND substr(fetched_at,1,19)>?""",
                 (user_id,voc,start,updated[:10],updated.replace(' ','T'))).fetchone():continue
             refresh.append(voc)
@@ -113,14 +143,14 @@ def sync_activity(progress=lambda **kw:None,path=None,user_id=core.USER_ID,today
         days=core.api('get-stats-details-data',userId=user_id,gametype=f'voc-{voc}',
                       fromDate=start,toDate=end,grouping='day')['list']
         collected[voc]=(None,days)
-    times,incomplete=collect_times(collected,start,end,user_id,path,progress,include_profile=True)
+    batch=collect_details(collected,start,end,user_id,path,progress,include_profile=True)
     with core.connect(path) as c:
         for voc,(_,days) in collected.items():
             save_days(c,user_id,voc,days,start,end,fetched)
-        c.executemany('INSERT OR REPLACE INTO app_training_days VALUES(?,?,?,?,?,?,?)',times)
+        batch.save(c)
         goals.cover(c,0,'activity',start,end,fetched,user_id)
     message='Сводка по профилю обновлена.'
-    if incomplete:message+=' Время тренировок загружено не полностью.'
+    if batch.incomplete:message+=' Не для всех заездов получены время и число ошибок.'
     progress(message=message,done=1,total=1)
 
 
@@ -157,7 +187,7 @@ def sync_vocs(identifiers,start,end,progress=lambda **kw:None,path=None,user_id=
         progress(message='Период ещё не начался. Будущие заезды не запрашиваются.',done=0,total=0);return
     with core.connect(path) as c:run=c.execute("INSERT INTO app_runs(started_at,state,user_id) VALUES(?,'running',?)",(core.now(),user_id)).lastrowid
     try:
-        overview=core.api('get-stats-overview',userId=user_id);collected={};limitation=None
+        overview=core.api('get-stats-overview',userId=user_id);collected={}
         for i,voc in enumerate(ids):
             progress(message=f'Словарь №{voc}: загрузка результатов…',done=i,total=len(ids))
             key='voc-'+str(voc)
@@ -166,7 +196,6 @@ def sync_vocs(identifiers,start,end,progress=lambda **kw:None,path=None,user_id=
             for a,b in goals.chunks(start,effective):
                 days.extend(core.api('get-stats-details-data',userId=user_id,gametype=key,fromDate=a,toDate=b,grouping='day')['list'])
             collected[voc]=(details,days)
-            if errors and limitation is None:limitation=probe(voc,effective,effective,user_id)
         names={}
         for voc,(details,_) in collected.items():
             if details is None and items[voc]['name'].startswith('Словарь '):
@@ -177,13 +206,10 @@ def sync_vocs(identifiers,start,end,progress=lambda **kw:None,path=None,user_id=
             if details:items[voc]['name']=details['gametype']['name']
             elif voc in names:items[voc]['name']=names[voc]
         message=sync_message(list(items.values()),start,effective)
-        times=[]
-        if training:
-            times,incomplete=collect_times(collected,start,effective,user_id,path,progress)
-            if incomplete:message+=' Время тренировок загружено не полностью.'
+        batch=collect_details(collected,start,effective,user_id,path,progress) if training or errors else RaceBatch()
+        if batch.incomplete:message+=' Не для всех заездов получены время и число ошибок.'
         fetched=core.now()
         with core.connect(path) as c:
-            c.executemany('INSERT OR REPLACE INTO app_training_days VALUES(?,?,?,?,?,?,?)',times)
             c.execute('INSERT INTO app_raw VALUES(?,?,?,?)',(run,0,'overview',json.dumps(overview,ensure_ascii=False)))
             for voc,(details,days) in collected.items():
                 save_days(c,user_id,voc,days,start,effective,fetched)
@@ -195,7 +221,7 @@ def sync_vocs(identifiers,start,end,progress=lambda **kw:None,path=None,user_id=
                         c.execute('INSERT OR REPLACE INTO app_current VALUES(?,?,?,?,?,?,?,?)',(user_id,voc,record,record_date,info.get('num_races'),info.get('avg_speed'),info.get('updated'),fetched))
                     for kind,payload in [('details',details),('daily',{'list':days})]:c.execute('INSERT INTO app_raw VALUES(?,?,?,?)',(run,voc,kind,json.dumps(payload,ensure_ascii=False)))
                 else:c.execute('INSERT OR REPLACE INTO app_current VALUES(?,?,?,?,?,?,?,?)',(user_id,voc,None,None,0,None,None,fetched))
-                if limitation:c.execute('INSERT OR REPLACE INTO app_capabilities VALUES(?,?,?,?)',(user_id,voc,limitation,fetched))
+            batch.save(c)
             for voc,name in names.items():c.execute('UPDATE app_vocs SET name=? WHERE id=?',(name,voc))
             c.execute("UPDATE app_runs SET state='done',finished_at=?,dictionaries=? WHERE id=?",(fetched,len(ids),run))
         profiles.refresh_optional(user_id,path)

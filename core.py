@@ -4,6 +4,7 @@ from contextlib import contextmanager
 import datetime as dt
 from html.parser import HTMLParser
 import json
+import math
 from pathlib import Path
 import re
 import sqlite3
@@ -197,7 +198,7 @@ def init_db(path=None):
         CREATE TABLE IF NOT EXISTS app_vocs(id INTEGER PRIMARY KEY, name TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS app_members(group_id INTEGER REFERENCES app_groups(id) ON DELETE CASCADE, voc_id INTEGER REFERENCES app_vocs(id), position INTEGER NOT NULL, PRIMARY KEY(group_id,voc_id));
         CREATE TABLE IF NOT EXISTS app_current(user_id INTEGER, voc_id INTEGER, record INTEGER, record_date TEXT, races INTEGER, avg_speed REAL, updated TEXT, fetched_at TEXT, PRIMARY KEY(user_id,voc_id));
-        CREATE TABLE IF NOT EXISTS daily_stats(user_id INTEGER, voc_id INTEGER, day TEXT, max_speed INTEGER, avg_speed REAL, races INTEGER, fetched_at TEXT, PRIMARY KEY(user_id,voc_id,day));
+        CREATE TABLE IF NOT EXISTS daily_stats(user_id INTEGER, voc_id INTEGER, day TEXT, max_speed INTEGER, avg_speed REAL, races INTEGER, fetched_at TEXT, avg_errors REAL, PRIMARY KEY(user_id,voc_id,day));
         CREATE TABLE IF NOT EXISTS app_training_days(
             user_id INTEGER NOT NULL, voc_id INTEGER NOT NULL, day TEXT NOT NULL,
             races INTEGER NOT NULL, max_speed INTEGER, avg_speed REAL,
@@ -219,6 +220,28 @@ def init_db(path=None):
     vocabulary.migrate(target)
     import profiles
     profiles.migrate(target)
+    with connect(target) as conn:
+        if 'avg_errors' not in {r['name'] for r in conn.execute('PRAGMA table_info(daily_stats)')}:
+            conn.execute('BEGIN IMMEDIATE')
+            conn.execute('ALTER TABLE daily_stats ADD COLUMN avg_errors REAL')
+            restore_error_rates(conn)
+
+
+def error_rate(day_data):
+    value=day_data.get('avg_errors')
+    return value if type(value) in (float,int) and math.isfinite(value) and value>=0 else None
+
+
+def restore_error_rates(conn):
+    # Older versions kept the site's percentages in the original daily responses.
+    for row in conn.execute("""SELECT x.voc_id,r.user_id,x.payload FROM app_raw x
+            JOIN app_runs r ON r.id=x.run_id WHERE x.kind='daily' ORDER BY x.run_id DESC"""):
+        for item in json.loads(row['payload']).get('list',[]):
+            rate=error_rate(item)
+            if rate is None:continue
+            conn.execute('''UPDATE daily_stats SET avg_errors=? WHERE avg_errors IS NULL
+                AND user_id=? AND voc_id=? AND day=? AND races=? AND max_speed IS ? AND avg_speed IS ?''',
+                (rate,row['user_id'],row['voc_id'],day(item['date']),item['cnt'],item['max_speed'],item['avg_speed']))
 
 
 def write_members(conn,gid,vocs):
@@ -297,22 +320,39 @@ def training_days(conn,user_id,start,end,voc=None):
     return conn.execute(query,params)
 
 
+def daily_error_totals(conn,user_id,start,end):
+    """Match the count and peak speed of each vocabulary's daily summary."""
+    rows=conn.execute('''
+        SELECT voc_id,substr(at,1,10) day,COUNT(*) races,MAX(speed) maximum,SUM(errors) errors
+        FROM app_races WHERE user_id=? AND substr(at,1,10) BETWEEN ? AND ?
+        GROUP BY voc_id,substr(at,1,10)
+        HAVING COUNT(errors)=COUNT(*)''',(user_id,start,end))
+    return {(r['voc_id'],r['day'],r['races'],r['maximum']):r['errors'] for r in rows}
+
+
 def activity_summary(conn,user_id,today):
     periods=activity_periods(today)
     start=periods['month'][1].isoformat()
     end=today.isoformat()
     sync=conn.execute("""SELECT MAX(fetched_at) FROM app_coverage WHERE user_id=? AND voc_id=0
         AND kind='activity' AND date_from<=? AND date_to>=?""",(user_id,start,end)).fetchone()[0]
+    errors=daily_error_totals(conn,user_id,start,end)
     by_day={}
     for row in training_days(conn,user_id,start,end):
-        by_day.setdefault(row['day'],[]).append(row)
+        key=(row['voc_id'],row['day'],row['races'],row['max_speed'])
+        by_day.setdefault(row['day'],[]).append(dict(row,errors=errors.get(key)))
 
     def metrics(rows):
-        count=len({r['voc_id'] for r in rows}) if rows or sync else None
-        seconds=None
-        if count is not None and all(r['seconds'] is not None for r in rows):
-            seconds=sum(r['seconds'] for r in rows)
-        return dict(dictionaries=count,seconds=seconds)
+        if not rows and not sync:
+            return dict(dictionaries=None,races=None,seconds=None,errors=None,error_rate=None)
+        def total(key):
+            return sum(r[key] for r in rows) if all(r[key] is not None for r in rows) else None
+        races=sum(r['races'] for r in rows)
+        rate=None
+        if races and all(r['avg_errors'] is not None for r in rows):
+            rate=math.fsum(r['avg_errors']*r['races'] for r in rows)/races
+        return dict(dictionaries=len({r['voc_id'] for r in rows}),
+                    races=races,seconds=total('seconds'),errors=total('errors'),error_rate=rate)
 
     def totals(first,last):
         dates=[(first+dt.timedelta(days=i)).isoformat() for i in range((last-first).days+1)]

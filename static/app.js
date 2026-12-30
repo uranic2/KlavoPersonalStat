@@ -96,62 +96,91 @@ function renderNavigation(){
   $('#groups').innerHTML=html;
 }
 function currentGroup(){return state.data.groups.find(g=>String(g.id)===state.group);}
-const activityLabels={seconds:'Время тренировок',dictionaries:'Словарей'};
+const activityMetrics={
+  seconds:{label:'Время тренировок',title:'Время тренировок',note:'Время заездов за каждый день, чч:мм:сс.'},
+  dictionaries:{label:'Словарей',title:'Количество словарей',note:'В каждом столбце — уникальные словари за день. В итоге за период повторы исключены.'},
+  races:{label:'Заездов',title:'Количество заездов',note:'Каждый столбец показывает число завершённых заездов по всем словарям за день.'},
+  errors:{label:'Ошибки',title:'Средний процент ошибок',note:'Столбцы показывают средний процент ошибок за заезд по дням. Разница указана в процентных пунктах. Прочерк означает, что нет заездов или данных.'}
+};
 const activityRanges={day:'Сегодня',week:'С начала недели',month:'С начала месяца'};
-const activityValue=(key,value)=>key==='seconds'?trainingTime(value):String(value??'—');
+const activityMetric=(key,period)=>key==='errors'?period?.error_rate:period?.[key];
+const rateNumber=value=>value.toFixed(2).replace('.',',');
+function activityValue(key,value){
+  if(value==null)return '—';
+  if(key==='errors')return rateNumber(value)+'%';
+  return key==='seconds'?trainingTime(value):String(value);
+}
 function activityDates({start,end}){
   return start===end?fmtDate(start):fmtDate(start)+' – '+fmtDate(end);
 }
-function activityDelta(key,current,previous){
-  if(current==null||previous==null)return '';
-  const diff=current-previous;
+function activityChange(key,current,previous){
+  if(current==null||previous==null)return null;
+  // Compare the displayed rates so equal rounded values never show a change.
+  const diff=key==='errors'?Number(current.toFixed(2))-Number(previous.toFixed(2)):current-previous;
   const sign=diff>0?'+':diff<0?'−':'';
-  const color=diff>0?'gain':diff<0?'loss':'';
-  const value=activityValue(key,Math.abs(diff)).replace(/^00:/,'');
-  return `<span class="activity-delta ${color}">${sign}${value}</span>`;
+  const improvement=key==='errors'?-diff:diff;
+  const color=improvement>0?'gain':improvement<0?'loss':'';
+  const value=key==='errors'?rateNumber(Math.abs(diff))+' п.п.':activityValue(key,Math.abs(diff)).replace(/^00:/,'');
+  return {color,text:sign+value};
+}
+function activityDelta(key,current,previous){
+  const change=activityChange(key,current,previous);
+  return change?`<span class="activity-delta ${change.color}">${change.text}</span>`:'';
 }
 function renderActivity(data){
   $('#activity').hidden=!data;
   if(!data)return;
   let incomplete=false;
-  $('#activity-values').innerHTML=Object.entries(activityLabels).map(([key,label])=>{
+  $('#activity-values').innerHTML=Object.entries(activityMetrics).map(([key,{label}])=>{
     const buttons=Object.entries(activityRanges).map(([period,name])=>{
       const {current,previous}=data.periods[period];
-      const value=activityValue(key,current[key]);
+      const now=activityMetric(key,current),before=activityMetric(key,previous);
+      const value=activityValue(key,now),prior=activityValue(key,before);
       if(current[key]==null||previous[key]==null)incomplete=true;
-      const info=`${label} · ${name} · ${activityDates(current)} — ${value}\n${activityDates(previous)} — ${activityValue(key,previous[key])}`;
+      if(key==='errors'&&[current,previous].some(p=>p.races>0&&p.error_rate==null))incomplete=true;
+      const delta=activityDelta(key,now,before);
+      const count=key==='errors'&&current.errors!=null?` (${current.errors} ош.)`:'';
+      const info=`${label} · ${name} · ${activityDates(current)} — ${value}${count}\n${activityDates(previous)} — ${prior}`;
+      const content=key==='errors'
+        ? `<span><strong>${value}</strong>${count}</span><span class="error-comparison">Было ${prior} ${delta}</span>`
+        : `<strong>${value}</strong>${delta}`;
       return `<button type="button" class="activity-value" data-period="${period}" data-metric="${key}" aria-haspopup="dialog"
-        title="${esc(info)}&#10;Открыть график" aria-label="${esc(info)}. Открыть график">
-        <strong>${value}</strong>${activityDelta(key,current[key],previous[key])}</button>`;
+        title="${esc(info)}&#10;Открыть график" aria-label="${esc(info)}. Открыть график">${content}</button>`;
     }).join('');
     return `<div class="activity-row"><span>${label}</span>${buttons}</div>`;
   }).join('');
   const stamp=data.synced_at?new Date(data.synced_at).toLocaleString('ru',{timeZone:'Europe/Moscow',hour:'2-digit',minute:'2-digit'}):'';
   $('#refresh-activity').title='Обновить сводку по всем словарям'+(stamp?' · Обновлено в '+stamp+' мск':'');
   $('#activity-note').hidden=!!stamp&&!incomplete;
-  $('#activity-note').textContent=!stamp?'Показаны загруженные данные. Нажмите ↻ для обновления всего профиля.':'Для части заездов время недоступно. Такие итоги отмечены прочерком.';
+  $('#activity-note').textContent=!stamp?'Показаны загруженные данные. Нажмите ↻ для обновления всего профиля.':'Для части заездов нет данных о времени или ошибках. Неполные итоги отмечены прочерком.';
 }
 
 function showActivityChart(period,key){
   const {current,previous}=state.data.activity.periods[period];
   const value=n=>activityValue(key,n);
-  const title=(key==='seconds'?activityLabels.seconds:'Количество словарей')+' · '+activityRanges[period];
-  $('#activity-title').textContent=title;
+  const {title,note}=activityMetrics[key];
+  $('#activity-title').textContent=title+' · '+activityRanges[period];
   const points=current.days.map((d,i)=>[d,previous.days[i]]);
-  const max=Math.max(1,...points.flat().map(d=>d?.[key]??0));
-  const legend=[current,previous].map((p,i)=>`<span class="series-${i}">● ${activityDates(p)} <b>${value(p[key])}</b></span>`).join('');
-  const details=points.map(pair=>pair.map(d=>d?fmtDate(d.day)+' · '+value(d[key]):'Нет такой даты').join('   /   '));
+  const metric=p=>activityMetric(key,p);
+  const max=Math.max(...points.flat().map(d=>metric(d)??0))||1;
+  const pointValue=p=>value(metric(p));
+  const legend=[current,previous].map((p,i)=>`<span class="series-${i}">● ${activityDates(p)} <b>${pointValue(p)}</b></span>`).join('');
+  const details=points.map(pair=>{
+    const dates=pair.map(d=>d?fmtDate(d.day)+' · '+pointValue(d):'Нет такой даты').join('   /   ');
+    const change=key==='errors'&&activityChange(key,metric(pair[0]),metric(pair[1]));
+    return change?dates+'   ·   '+change.text:dates;
+  });
   const bars=points.map((pair,i)=>{
     const columns=pair.map((d,j)=>{
-      if(d?.[key]==null)return '<span class="bar-missing">–</span>';
-      const height=100*d[key]/max;
+      const amount=metric(d);
+      if(amount==null)return '<span class="bar-missing">–</span>';
+      const height=amount/max*100;
       return `<svg class="series-${j}" aria-hidden="true"><rect width="100%" y="${100-height}%" height="${height}%" rx="2"/></svg>`;
     }).join('');
     const label=points.length===1?'':fmtDate(pair[0].day).slice(0,2);
     const extra=points.length>7&&i%5!==0;
     return `<button type="button" data-index="${i}" aria-label="${esc(details[i])}">${columns}<small class="${extra?'extra-day':''}">${label}</small></button>`;
   }).join('');
-  const note=key==='seconds'?'Время заездов за каждый день, чч:мм:сс.':'В каждом столбце — уникальные словари за день. В итоге за период повторы исключены.';
   $('#activity-chart').innerHTML=`<div class="activity-legend">${legend}</div>
     <div class="activity-plot">
       <div class="activity-scale"><span>${value(max)}</span><span>${value(0)}</span></div>

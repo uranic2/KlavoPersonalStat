@@ -34,7 +34,7 @@ class ProfileHistoryTests(unittest.TestCase):
         vocabulary.save(dict(id=812,short_name='B'),self.db,999)
         group=core.save_group(dict(name='private',dictionaries='812'),self.db)
         with core.connect(self.db) as c:
-            c.execute('INSERT INTO daily_stats VALUES(?,?,?,?,?,?,?)',(999,812,'2026-11-03',900,800,2,core.now()))
+            c.execute('INSERT INTO daily_stats(user_id,voc_id,day,max_speed,avg_speed,races,fetched_at) VALUES(?,?,?,?,?,?,?)',(999,812,'2026-11-03',900,800,2,core.now()))
             goals.cover(c,812,'daily','2026-11-03','2026-11-03',core.now(),999)
         self.assertNotIn(group,[g['id'] for g in core.dashboard(path=self.db,user_id=999)['groups']])
         for fn in [lambda:goals.dashboard(a,self.db,user_id=999),lambda:goals.delete(a,self.db,999),lambda:goals.definition(t,self.db,999,True),lambda:core.delete_group(group,self.db,999)]:
@@ -51,7 +51,7 @@ class ProfileHistoryTests(unittest.TestCase):
         vocabulary_name='Старое имя'
         with core.connect(old) as c:
             c.execute('INSERT INTO app_voc_aliases VALUES(?,?)',(812,vocabulary_name))
-            c.execute('INSERT OR REPLACE INTO daily_stats VALUES(?,?,?,?,?,?,?)',(999,812,'2026-11-03',999,800,1,core.now()))
+            c.execute('INSERT OR REPLACE INTO daily_stats(user_id,voc_id,day,max_speed,avg_speed,races,fetched_at) VALUES(?,?,?,?,?,?,?)',(999,812,'2026-11-03',999,800,1,core.now()))
         profiles.migrate(old);profiles.migrate(old)
         self.assertEqual(profiles.get(999,old)['id'],999)
         self.assertEqual(len(list(old.parent.glob('backups/before-profiles-*.sqlite3'))),2) # one for each DB in this fixture
@@ -103,7 +103,7 @@ class ProfileHistoryTests(unittest.TestCase):
         date='2026-11-01'
         with core.connect(self.db) as c:
             goals.cover(c,812,'daily',date,date,core.now(),999)
-            c.execute('INSERT INTO daily_stats VALUES(?,?,?,?,?,?,?)',(999,812,date,350,330,3,core.now()))
+            c.execute('INSERT INTO daily_stats(user_id,voc_id,day,max_speed,avg_speed,races,fetched_at) VALUES(?,?,?,?,?,?,?)',(999,812,date,350,330,3,core.now()))
             c.execute('INSERT INTO app_training_days VALUES(?,?,?,?,?,?,?)',(999,812,date,2,350,330,75))
         chart=history.chart(812,date,date,self.db,999,today=dt.date(2026,11,1))
         self.assertTrue(chart['complete'])
