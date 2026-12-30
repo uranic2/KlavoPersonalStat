@@ -430,6 +430,29 @@ test('monthly speed lines stop at gaps and at the end of the shorter month',()=>
   f.run("showActivityChart('month','races')");
   assert.match(f.node('#activity-chart').innerHTML,/<rect /);
   assert.doesNotMatch(f.node('#activity-chart').innerHTML,/activity-lines/);
-  assert.match(f.run("monthlySpeedPlot([[null,undefined]]).lines"),/Нет данных/);
-  assert.match(f.run("monthlySpeedPlot([[{avg_speed:320},null]]).lines"),/<circle cx="50%" cy="50%"/);
+  assert.match(f.run("monthlyLinePlot('avg_speed',[[null,undefined]]).lines"),/Нет данных/);
+  assert.match(f.run("monthlyLinePlot('avg_speed',[[{avg_speed:320},null]]).lines"),/<circle cx="50%" cy="50%"/);
+});
+
+test('monthly error lines use rates, keep zero and break at missing days',()=>{
+  const f=fixture();
+  const sample=(month,rates)=>({
+    start:month+'01',end:month+'04',error_rate:rates.at(-1),
+    days:rates.map((error_rate,i)=>({day:month+'0'+(i+1),errors:22,error_rate}))
+  });
+  const period={current:sample('2026-12-',[0,1.5,null,2.31]),previous:sample('2026-11-',[null,2,2.5,2.99])};
+  f.ctx.activity={periods:{week:period,month:period}};
+  f.node('#activity-dialog').showModal=()=>{};
+  f.run("state.data={activity};showActivityChart('month','errors')");
+  const html=f.node('#activity-chart').innerHTML;
+  assert.match(html,/class="activity-lines"/);
+  assert.doesNotMatch(html,/<rect |NaN|Infinity|Столбцы/);
+  assert.match(html,/0,00%<\/span>/);
+  assert.match(html,/<circle [^>]*cy="100%"/);
+  assert.equal((html.match(/<circle /g)||[]).length,6);
+  assert.equal((html.match(/<line /g)||[]).length,3);
+  assert.match(f.node('#activity-point').textContent,/2,31%.*2,99%.*−0,68 п\.п\./);
+  f.run("showActivityChart('week','errors')");
+  assert.match(f.node('#activity-chart').innerHTML,/<rect /);
+  assert.doesNotMatch(f.node('#activity-chart').innerHTML,/activity-lines/);
 });

@@ -98,10 +98,10 @@ function renderNavigation(){
 function currentGroup(){return state.data.groups.find(g=>String(g.id)===state.group);}
 const activityMetrics={
   seconds:{label:'Время тренировок',title:'Время тренировок',note:'Время заездов за каждый день, чч:мм:сс.'},
-  avg_speed:{label:'Средняя скорость',title:'Средняя скорость',digits:1,note:'Средняя скорость заездов за день в знаках в минуту. Прочерк означает, что нет заездов или данных.'},
+  avg_speed:{label:'Средняя скорость',title:'Средняя скорость',digits:1,lineUnit:5,note:'Средняя скорость заездов за день в знаках в минуту. Прочерк означает, что нет заездов или данных.'},
   dictionaries:{label:'Словарей',title:'Количество словарей',note:'В каждом столбце — уникальные словари за день. В итоге за период повторы исключены.'},
   races:{label:'Заездов',title:'Количество заездов',note:'Каждый столбец показывает число завершённых заездов по всем словарям за день.'},
-  errors:{label:'Ошибки',title:'Средний процент ошибок',digits:2,note:'Столбцы показывают средний процент ошибок за заезд по дням. Разница указана в процентных пунктах. Прочерк означает, что нет заездов или данных.'}
+  errors:{label:'Ошибки',title:'Средний процент ошибок',digits:2,lineUnit:0.25,note:'Средний процент ошибок за заезд по дням. Разница указана в процентных пунктах. Прочерк означает, что нет заездов или данных.'}
 };
 const activityRanges={day:'Сегодня',week:'С начала недели',month:'С начала месяца'};
 const activityMetric=(key,period)=>key==='errors'?period?.error_rate:period?.[key];
@@ -159,25 +159,28 @@ function renderActivity(data){
   $('#activity-note').textContent=!stamp?'Показаны загруженные данные. Нажмите ↻ для обновления всего профиля.':'Данные о части заездов неполные. Недоступные показатели отмечены прочерком.';
 }
 
-function monthlySpeedPlot(points){
-  const speeds=points.flat().map(d=>d?.avg_speed).filter(n=>n!=null);
-  if(!speeds.length)return {scale:'',lines:'<span class="activity-empty">Нет данных о скорости</span>'};
+function monthlyLinePlot(key,points){
+  const values=points.map(pair=>pair.map(d=>activityMetric(key,d)));
+  const samples=values.flat().filter(n=>n!=null);
+  if(!samples.length)return {scale:'',lines:'<span class="activity-empty">Нет данных за выбранные периоды</span>'};
   // Four grid intervals, with room for the markers at both extremes.
-  const min=Math.min(...speeds),max=Math.max(...speeds);
-  const center=Math.round((min+max)/10)*5;
-  const step=Math.ceil((Math.max(center-min,max-center)+5)/10)*5;
+  const unit=activityMetrics[key].lineUnit;
+  const min=Math.min(...samples),max=Math.max(...samples);
+  const center=Math.round((min+max)/(2*unit))*unit;
+  const step=Math.ceil((Math.max(center-min,max-center)+unit)/(2*unit))*unit;
   const low=Math.max(0,center-2*step);
   const high=low+4*step;
-  const scale=Array.from({length:5},(_,i)=>`<span>${high-i*step}</span>`).join('');
+  const tick=n=>key==='errors'?activityValue(key,n):String(n);
+  const scale=Array.from({length:5},(_,i)=>`<span>${tick(high-i*step)}</span>`).join('');
   const x=i=>(i+0.5)*100/points.length+'%';
-  const y=speed=>(high-speed)*100/(high-low)+'%';
+  const y=value=>(high-value)*100/(high-low)+'%';
   const series=[1,0].map(j=>{
-    const marks=points.map((pair,i)=>{
-      const speed=pair[j]?.avg_speed;
-      if(speed==null)return '';
-      const before=points[i-1]?.[j]?.avg_speed;
-      const segment=before==null?'':`<line x1="${x(i-1)}" y1="${y(before)}" x2="${x(i)}" y2="${y(speed)}"/>`;
-      return segment+`<circle cx="${x(i)}" cy="${y(speed)}" r="3"/>`;
+    const marks=values.map((pair,i)=>{
+      const value=pair[j];
+      if(value==null)return '';
+      const before=values[i-1]?.[j];
+      const segment=before==null?'':`<line x1="${x(i-1)}" y1="${y(before)}" x2="${x(i)}" y2="${y(value)}"/>`;
+      return segment+`<circle cx="${x(i)}" cy="${y(value)}" r="3"/>`;
     }).join('');
     return `<g class="series-${j}">${marks}</g>`;
   }).join('');
@@ -192,8 +195,8 @@ function showActivityChart(period,key){
   const points=current.days.map((d,i)=>[d,previous.days[i]]);
   const metric=p=>activityMetric(key,p);
   const max=Math.max(...points.flat().map(d=>metric(d)??0))||1;
-  const lineChart=period==='month'&&key==='avg_speed';
-  const {scale,lines}=lineChart?monthlySpeedPlot(points):{
+  const lineChart=period==='month'&&activityMetrics[key].lineUnit!=null;
+  const {scale,lines}=lineChart?monthlyLinePlot(key,points):{
     scale:`<span>${value(max)}</span><span>${value(0)}</span>`,lines:''
   };
   const pointValue=p=>value(metric(p));
