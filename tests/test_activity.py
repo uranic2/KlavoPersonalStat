@@ -98,6 +98,23 @@ class ActivityTests(unittest.TestCase):
             self.assertEqual([d['error_rate'] for d in periods['week']['current']['days']],[None,0,3])
             self.assertIsNone(periods['month']['current']['error_rate'])
 
+    def test_average_speed_weights_each_race_and_skips_days_without_races(self):
+        with core.connect(self.db) as c:
+            goals.cover(c,0,'activity','2026-11-01','2026-12-30',core.now(),999)
+            for voc,day,count,speed in [(1,'2026-12-30',3,300),(2,'2026-12-30',1,400),
+                                        (1,'2026-12-29',2,280),(2,'2026-12-21',1,230),
+                                        (3,'2026-11-10',1,250)]:
+                c.execute('INSERT INTO daily_stats(user_id,voc_id,day,races,avg_speed) VALUES(999,?,?,?,?)',
+                          (voc,day,count,speed))
+            c.execute("INSERT INTO daily_stats(user_id,voc_id,day,races,avg_speed) VALUES(998,1,'2026-12-30',10,800)")
+            periods=core.activity_summary(c,999,self.today)['periods']
+            for key,now,previous in [('day',325,280),('week',310,230),('month',2090/7,250)]:
+                self.assertAlmostEqual(periods[key]['current']['avg_speed'],now)
+                self.assertEqual(periods[key]['previous']['avg_speed'],previous)
+            self.assertEqual([d['avg_speed'] for d in periods['week']['current']['days']],[None,280,325])
+            c.execute("UPDATE daily_stats SET avg_speed=NULL WHERE user_id=999 AND voc_id=2 AND day='2026-12-30'")
+            self.assertIsNone(core.activity_summary(c,999,self.today)['periods']['day']['current']['avg_speed'])
+
     def test_existing_database_recovers_only_matching_daily_rates(self):
         with core.connect(self.db) as c:
             c.execute('ALTER TABLE daily_stats DROP COLUMN avg_errors')

@@ -160,10 +160,10 @@ main:has(#dashboard-view:not([hidden])) .topline{padding-bottom:10px;border:0}
 #refresh-activity span{font-size:18px;color:var(--green)}
 .activity-value{display:flex;gap:9px;justify-content:center;align-items:baseline;line-height:1.75;font-size:16px}
 .activity-value strong{font-weight:600}
-.activity-value[data-metric="errors"]{flex-direction:column;align-items:center;gap:1px;line-height:1.35;padding:3px 0;font-size:12px}
-.activity-value[data-metric="errors"] strong{font-size:16px}
-.error-comparison{color:var(--muted)}
-.error-comparison .activity-delta{white-space:nowrap;margin-left:4px}
+.activity-value:has(.average-comparison){flex-direction:column;align-items:center;gap:1px;line-height:1.35;padding:3px 0;font-size:12px}
+.activity-value:has(.average-comparison) strong{font-size:16px}
+.average-comparison{color:var(--muted)}
+.average-comparison .activity-delta{white-space:nowrap;margin-left:4px}
 .activity-value:hover,#refresh-activity:hover,.activity-bars button.selected{background:#7895ad20}
 .activity-delta{font-size:12px;color:var(--muted);font-weight:600}
 .activity-delta.gain{color:var(--green)}
@@ -173,13 +173,14 @@ main:has(#dashboard-view:not([hidden])) .topline{padding-bottom:10px;border:0}
 @container (max-width:660px){
   .activity-head,.activity-row{grid-template-columns:110px repeat(3,minmax(0,1fr))}
   .activity-value{flex-direction:column;align-items:center;gap:0;line-height:1.35;padding:3px 0;font-size:14px}
-  .activity-value[data-metric="errors"] strong{font-size:14px}
-  .activity-value[data-metric="errors"] strong,.error-comparison .activity-delta{display:block;margin-left:0}
+  .activity-value:has(.average-comparison) strong{font-size:14px}
+  .activity-value:has(.average-comparison) strong,.average-comparison .activity-delta{display:block;margin-left:0}
   .activity-row>span{padding:0}
   #refresh-activity{padding:0}
 }
 @container (max-width:400px){
   .activity-head,.activity-row{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .activity-value[data-metric="avg_speed"] strong{font-size:clamp(12px,4.6cqi,14px)}
   #refresh-activity,.activity-row>span{grid-column:1/-1;justify-self:center}
   .activity-row>span{font-size:11px;font-weight:400;border-top:1px solid var(--line);width:100%;text-align:center;padding-top:3px}
 }
@@ -210,11 +211,25 @@ body:has(dialog.chart-expanded[open]){overflow:hidden}
 #activity-chart{font-variant-numeric:tabular-nums}
 .activity-legend{display:flex;flex-wrap:wrap;gap:6px 24px;margin:16px 0;font-size:13px}
 .activity-legend b{margin-left:5px}
+.line-key{display:inline-block;width:20px;vertical-align:middle;border-top:2px solid}
+.series-1 .line-key{border-top-style:dashed}
 .series-0{color:var(--green)}
 .series-1{color:#97bafa}
 :root[data-theme="light"] .series-1{color:#356fa9}
 .activity-plot{display:flex;gap:10px;height:clamp(120px,32vh,260px);margin:24px 0 34px;font-size:12px;color:var(--muted)}
 .activity-scale{display:flex;flex-direction:column;justify-content:space-between}
+.line-plot .activity-scale{line-height:0;padding-block:1px;text-align:right}
+.line-plot .activity-bars{position:relative}
+.activity-lines,.activity-empty{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.activity-empty{display:grid;place-items:center}
+.activity-lines line{stroke:currentColor;stroke-width:2}
+.activity-lines circle{fill:currentColor}
+.activity-lines .series-1 line{stroke-dasharray:5 3}
+.line-plot button.selected{box-shadow:inset 0 -3px var(--green)}
+@media(max-width:600px){
+  .activity-lines circle{r:2px}
+  .activity-lines line{stroke-width:1.5}
+}
 .activity-bars{flex:1;display:flex;align-items:stretch;border-block:1px solid var(--line);background:repeating-linear-gradient(to bottom,transparent 0 calc(25% - 1px),var(--line) calc(25% - 1px) 25%)}
 .activity-bars button{flex:1;display:flex;justify-content:center;align-items:flex-end;position:relative;min-width:0;gap:5%;border-radius:3px}
 .activity-bars button svg,.activity-bars button .bar-missing{width:39%;max-width:64px}

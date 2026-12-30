@@ -349,7 +349,7 @@ test('profile metrics show signed comparisons and open the selected daily graph'
   f.ctx.activity={periods:{day:period,week:period,month:period},synced_at:'2026-12-30T12:00:00+03:00'};
   f.run('state.data={activity};renderActivity(activity)');
   const html=f.node('#activity-values').innerHTML;
-  assert.equal((html.match(/data-metric=/g)||[]).length,12);
+  assert.equal((html.match(/data-metric=/g)||[]).length,15);
   assert.equal((html.match(/data-metric="errors"/g)||[]).length,3);
   assert.match(html,/1,37%<\/strong> \(20 ош\.\)/);
   assert.match(html,/Было 2,74% .*?gain">−1,37 п\.п\.</);
@@ -388,4 +388,48 @@ test('profile metrics show signed comparisons and open the selected daily graph'
   assert.match(f.node('#activity-values').innerHTML,/Было —\s*<\/span>/);
   assert.match(f.node('#activity-chart').innerHTML,/bar-missing/);
   assert.doesNotMatch(f.node('#activity-point').textContent,/п\.п\./);
+});
+
+test('average speed uses per-day values and compares displayed speeds in characters per minute',()=>{
+  const f=fixture();
+  const sample=(day,avg_speed)=>({start:day,end:day,avg_speed,days:[{day,avg_speed}]});
+  const period={current:sample('2026-12-30',320.14),previous:sample('2026-12-29',280.16)};
+  f.ctx.activity={periods:{day:period,week:period,month:period}};
+  f.node('#activity-dialog').showModal=()=>{};
+  f.run("state.data={activity};renderActivity(activity);showActivityChart('week','avg_speed')");
+  const html=f.node('#activity-values').innerHTML;
+  assert.equal((html.match(/data-metric="avg_speed"/g)||[]).length,3);
+  assert.match(html,/320,1 зн\/мин/);
+  assert.match(html,/Было 280,2 .*?gain">\+39,9</);
+  assert.match(f.run("activityDelta('avg_speed',310,320.3)"),/loss">−10,3</);
+  assert.doesNotMatch(f.run("activityDelta('avg_speed',310.11,310.12)"),/gain|loss/);
+  assert.equal(f.run("activityDelta('avg_speed',310,null)"),'');
+  assert.equal(f.node('#activity-title').textContent,'Средняя скорость · С начала недели');
+  assert.match(f.node('#activity-point').textContent,/320,1 зн\/мин.*280,2 зн\/мин.*\+39,9 зн\/мин/);
+  assert.match(f.node('#activity-chart').innerHTML,/class="activity-scale"><span>320,1 зн\/мин/);
+  assert.match(f.node('#activity-chart').innerHTML,/<rect /);
+});
+
+test('monthly speed lines stop at gaps and at the end of the shorter month',()=>{
+  const f=fixture();
+  const month=(prefix,speeds)=>{
+    const days=speeds.map((avg_speed,i)=>({day:prefix+(28+i),avg_speed,races:1}));
+    return {start:days[0].day,end:days.at(-1).day,days,avg_speed:320,races:days.length};
+  };
+  const period={current:month('2026-12-',[300,310,null,350]),previous:month('2026-11-',[320,320,320])};
+  f.ctx.activity={periods:{month:period}};
+  f.node('#activity-dialog').showModal=()=>{};
+  f.run("state.data={activity};showActivityChart('month','avg_speed')");
+  const html=f.node('#activity-chart').innerHTML;
+  assert.match(html,/class="activity-lines"/);
+  assert.doesNotMatch(html,/<rect |NaN|Infinity/);
+  assert.equal((html.match(/<circle /g)||[]).length,6);
+  assert.equal((html.match(/<line /g)||[]).length,3);
+  assert.equal((html.match(/data-index=/g)||[]).length,4);
+  assert.match(f.node('#activity-point').textContent,/350,0 зн\/мин.*Нет такой даты/);
+  f.run("showActivityChart('month','races')");
+  assert.match(f.node('#activity-chart').innerHTML,/<rect /);
+  assert.doesNotMatch(f.node('#activity-chart').innerHTML,/activity-lines/);
+  assert.match(f.run("monthlySpeedPlot([[null,undefined]]).lines"),/Нет данных/);
+  assert.match(f.run("monthlySpeedPlot([[{avg_speed:320},null]]).lines"),/<circle cx="50%" cy="50%"/);
 });

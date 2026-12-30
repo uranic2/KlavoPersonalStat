@@ -344,15 +344,16 @@ def activity_summary(conn,user_id,today):
 
     def metrics(rows):
         if not rows and not sync:
-            return dict(dictionaries=None,races=None,seconds=None,errors=None,error_rate=None)
+            return dict(dictionaries=None,races=None,seconds=None,avg_speed=None,errors=None,error_rate=None)
         def total(key):
             return sum(r[key] for r in rows) if all(r[key] is not None for r in rows) else None
         races=sum(r['races'] for r in rows)
-        rate=None
-        if races and all(r['avg_errors'] is not None for r in rows):
-            rate=math.fsum(r['avg_errors']*r['races'] for r in rows)/races
+        def weighted_average(key):
+            if not races or any(r[key] is None for r in rows):return None
+            return math.fsum(r[key]*r['races'] for r in rows)/races
         return dict(dictionaries=len({r['voc_id'] for r in rows}),
-                    races=races,seconds=total('seconds'),errors=total('errors'),error_rate=rate)
+                    races=races,seconds=total('seconds'),avg_speed=weighted_average('avg_speed'),
+                    errors=total('errors'),error_rate=weighted_average('avg_errors'))
 
     def totals(first,last):
         dates=[(first+dt.timedelta(days=i)).isoformat() for i in range((last-first).days+1)]
