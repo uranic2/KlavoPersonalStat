@@ -7,3 +7,4 @@
 *.cmd text eol=crlf
 .githooks/* text eol=lf
 VERSION text eol=lf
+*.yml text eol=lf

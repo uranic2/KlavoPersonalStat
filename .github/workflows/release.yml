@@ -1,0 +1,42 @@
+name: Publish KlavoPersonalStat
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Test the server
+        working-directory: APP
+        run: python -m unittest discover -s tests
+      - name: Test the dashboard
+        run: node --test APP/tests/frontend.test.cjs
+      - name: Verify the tag and build the archive
+        run: python RELEASES/build.py --tag "$GITHUB_REF_NAME"
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          notes="RELEASES/$GITHUB_REF_NAME.md"
+          args=(--generate-notes)
+          if [[ -f "$notes" ]]; then args=(--notes-file "$notes"); fi
+          gh release create "$GITHUB_REF_NAME" --verify-tag \
+            --title "KlavoPersonalStat $GITHUB_REF_NAME" "${args[@]}" \
+            RELEASES/dist/KlavoPersonalStat.zip RELEASES/dist/KlavoPersonalStat.zip.sha256

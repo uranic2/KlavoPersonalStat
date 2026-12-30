@@ -14,4 +14,9 @@ __pycache__/
 /.venv/
 /.env
 /.env.*
+/APP/data/
+/APP/.env
+/APP/.env.*
+/APP/.venv/
+/RELEASES/dist/
 *.log

@@ -13,7 +13,8 @@ from urllib.parse import parse_qs, urlencode, urlparse
 from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parent
-DB = ROOT / 'data' / 'stats.sqlite3'
+# Keep the existing database beside APP so upgrades can replace APP in full.
+DB = ROOT.parent / 'data' / 'stats.sqlite3'
 USER_ID = 823572
 MSK = dt.timezone(dt.timedelta(hours=3))
 BASE = 'https://klavogonki.ru'
