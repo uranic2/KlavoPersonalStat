@@ -1,6 +1,8 @@
 """Independent training goals and evidence-based evaluation."""
 import calendar
+from copy import deepcopy
 import datetime as dt
+from functools import cache
 import json
 import math
 from pathlib import Path
@@ -109,10 +111,20 @@ def count_achieved(conn,goal,user_id,today):
     """,dict(goal=goal['id'],user=user_id,start=start,end=effective_end)).fetchone()[0]
 
 
+@cache
+def _builtin_templates():
+    # Negative IDs are reserved for bundled templates. SQLite assigns positive IDs.
+    source=core.ROOT/'config'/'builtin_templates.json'
+    return {t['id']:t for t in json.loads(source.read_text(encoding='utf-8'))}
+
+
 def catalog(path=None,user_id=core.USER_ID,today=None):
     today=today or dt.datetime.now(core.MSK).date()
     with core.connect(path) as conn:
         data={'goals':list_goals(conn,user_id),'templates':list_goals(conn,user_id,True),
+              'builtin_templates':[dict(id=t['id'],name=t['name'],period_type=t['period_type'],
+                                        rolling=t['rolling'],total=len(t['items']))
+                                   for t in _builtin_templates().values()],
               'vocs':[dict(r) for r in conn.execute("SELECT v.*,COALESCE(a.short_name,'') short_name FROM app_vocs v LEFT JOIN app_voc_aliases a ON a.voc_id=v.id AND a.user_id=? ORDER BY COALESCE(a.short_name,v.name)",(user_id,))],
               'members':[dict(r) for r in conn.execute('SELECT m.* FROM app_members m JOIN app_groups g ON g.id=m.group_id WHERE g.builtin=1 OR g.user_id=? ORDER BY group_id,position',(user_id,))]}
         for g in data['goals']:
@@ -122,6 +134,10 @@ def catalog(path=None,user_id=core.USER_ID,today=None):
 
 
 def definition(identifier,path=None,user_id=core.USER_ID,template=False):
+    if template and identifier<0:
+        builtin=_builtin_templates().get(identifier)
+        if not builtin:raise ValueError('Шаблон не найден.')
+        return deepcopy(builtin)
     table,members=("app_templates","app_template_vocs") if template else ("app_goals","app_goal_vocs")
     with core.connect(path) as c:
         row=c.execute(f'SELECT * FROM {table} WHERE id=? AND user_id=?',(identifier,user_id)).fetchone()
@@ -130,6 +146,8 @@ def definition(identifier,path=None,user_id=core.USER_ID,template=False):
 
 
 def save(body,path=None,user_id=core.USER_ID,template=False):
+    if template and body.get('id') is not None and int(body['id'])<0:
+        raise ValueError('Встроенный шаблон нельзя изменить. Создайте копию.')
     table,members=("app_templates","app_template_vocs") if template else ("app_goals","app_goal_vocs")
     name=str(body.get('name','')).strip()
     if not name or len(name)>100:raise ValueError('Введите название цели (до 100 символов).')
@@ -183,6 +201,7 @@ def save(body,path=None,user_id=core.USER_ID,template=False):
 
 
 def delete(identifier,path=None,user_id=core.USER_ID,template=False):
+    if template and identifier<0:raise ValueError('Встроенный шаблон нельзя удалить.')
     table="app_templates" if template else "app_goals"
     with core.connect(path) as conn:
         if not conn.execute(f'DELETE FROM {table} WHERE id=? AND user_id=?',(identifier,user_id)).rowcount:raise ValueError('Цель не найдена.')

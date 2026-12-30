@@ -133,7 +133,18 @@ function drawEditorItems(){
 }
 function addEditorIds(ids){ids.forEach(id=>{if(!editorItems.has(id))editorItems.set(id,{id,mode:'speed',speed:null,max_errors:null});});drawEditorItems();goalError('');}
 function renderTemplates(){
-  $('#settings-content').innerHTML='<div class="settings-heading"><h2>Шаблоны целей</h2><button class="button primary" id="new-template">＋ Создать шаблон</button></div>'+(state.catalog.templates?.length?state.catalog.templates.map(t=>`<article class="settings-card"><div><h3>${esc(t.name)}</h3><p>${t.total} словарей · ${t.period_type==='rolling'?rollingLabels[t.rolling]:'Фиксированные даты при создании цели'}</p></div><div class="card-actions"><button class="button primary" data-use-template="${t.id}">Создать цель</button><button class="button secondary" data-edit-template="${t.id}">Изменить</button></div></article>`).join(''):'<div class="empty"><strong>Шаблонов пока нет</strong><p>Создайте шаблон или сохраните настройки существующей цели как шаблон.</p></div>');
+  const {templates=[],builtin_templates:builtins=[]}=state.catalog;
+  const plural=new Intl.PluralRules('ru');
+  const section=(title,rows,builtin)=>!rows.length?'':`<div class="settings-heading"><h2>${title} · ${rows.length}</h2></div>`+rows.map(t=>{
+    const noun=({one:'словарь',few:'словаря'})[plural.select(t.total)]||'словарей';
+    const period=t.period_type==='rolling'?rollingLabels[t.rolling]:'Даты при создании цели';
+    const action=builtin?`<button class="button secondary" data-copy-template="${t.id}">Создать копию</button>`:
+      `<button class="button secondary" data-edit-template="${t.id}">Изменить</button>`;
+    return `<article class="settings-card"><div><h3>${esc(t.name)}</h3><p>${t.total} ${noun} · ${period}</p></div>
+      <div class="card-actions"><button class="button primary" data-use-template="${t.id}">Создать цель</button>${action}</div></article>`;
+  }).join('');
+  $('#settings-content').innerHTML='<div class="settings-heading"><h2>Шаблоны целей</h2><button class="button primary" id="new-template">＋ Создать шаблон</button></div>'+
+    section('Мои шаблоны',templates,false)+section('Встроенные шаблоны',builtins,true);
 }
 async function openGoal(identifier=null,kind='goal',source=null){
   try{
@@ -144,7 +155,8 @@ async function openGoal(identifier=null,kind='goal',source=null){
     if(identifier||source){
       const route=source?.type||(kind==='template'?'template':'goal'),id=source?.id||identifier;
       const d=await request('/api/'+route+'?id='+id),g=d.goal||d,items=d.rows||d.items;
-      $('#goal-name').value=g.name;$('#period-type').value=g.period_type;$('#goal-rolling').value=g.rolling||'month';$('#goal-from').value=source?.type==='template'?'':g.date_from||'';$('#goal-to').value=source?.type==='template'?'':g.date_to||'';
+      $('#goal-name').value=kind==='template'&&source?.type==='template'?g.name+' (копия)':g.name;
+      $('#period-type').value=g.period_type;$('#goal-rolling').value=g.rolling||'month';$('#goal-from').value=source?.type==='template'?'':g.date_from||'';$('#goal-to').value=source?.type==='template'?'':g.date_to||'';
       items.forEach(r=>editorItems.set(r.id,{id:r.id,mode:r.mode,speed:r.speed,max_errors:r.max_errors}));
     }
     $('#bulk-errors').disabled=true;updatePeriodFields();drawEditorItems();$('#goal-dialog').showModal();$('#goal-name').focus();
@@ -171,6 +183,7 @@ function setupGoals(){
     if(b.id==='new-template')return openGoal(null,'template');
     if(b.id==='from-template'){state.settingsTab='templates';return renderSettings();}
     if(b.dataset.editTemplate)return openGoal(Number(b.dataset.editTemplate),'template');
+    if(b.dataset.copyTemplate)return openGoal(null,'template',{type:'template',id:Number(b.dataset.copyTemplate)});
     if(b.dataset.useTemplate)return openGoal(null,'goal',{type:'template',id:Number(b.dataset.useTemplate)});
     if(b.dataset.saveTemplate)return openGoal(null,'template',{type:'goal',id:Number(b.dataset.saveTemplate)});
     if(b.id==='new-goal')return openGoal();if(b.id==='new-settings-group')return openGroup(false);

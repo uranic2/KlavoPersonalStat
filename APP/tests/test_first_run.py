@@ -8,6 +8,7 @@ from unittest.mock import patch
 from urllib.request import Request,urlopen
 
 import core
+import goals
 import profiles
 import server
 
@@ -16,6 +17,54 @@ class FirstRunTests(unittest.TestCase):
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup)
         self.db=Path(self.temp.name)/'data'/'stats.sqlite3'
+
+    def test_bundled_templates_contain_only_periods_and_dictionary_requirements(self):
+        core.init_db(self.db)
+        profiles.create(999,self.db)
+        data=goals.catalog(self.db,999)
+        self.assertEqual((data['goals'],data['templates']),([],[]))
+        builtins=data['builtin_templates']
+        self.assertEqual(len(builtins),19)
+        self.assertEqual([t['rolling'] for t in builtins],['month','week']+[None]*17)
+        known={v['id'] for v in data['vocs']}
+        ids=[]
+        for t in builtins:
+            self.assertLess(t['id'],0)
+            source=goals.definition(t['id'],self.db,999,True)
+            self.assertEqual(set(source),{'id','name','period_type','rolling','items'})
+            self.assertEqual(t['total'],len(source['items']))
+            self.assertEqual(t['total'],len({i['id'] for i in source['items']}))
+            for item in source['items']:
+                self.assertEqual(set(item),{'id','mode','speed','max_errors'})
+                self.assertIn(item['id'],known)
+                ids.append(item['id'])
+        self.assertEqual((len(ids),len(set(ids))),(885,884))
+        with core.connect(self.db) as c:
+            for table in ('app_goals','app_templates','app_races','daily_stats'):
+                self.assertEqual(c.execute('SELECT COUNT(*) FROM '+table).fetchone()[0],0)
+
+    def test_bundled_templates_are_read_only_and_copies_are_independent(self):
+        core.init_db(self.db)
+        for user in (111,222):profiles.create(user,self.db)
+        source=goals.definition(-1,self.db,111,True)
+        self.assertIn(dict(id=16762,mode='errors',speed=370,max_errors=1),source['items'])
+        with self.assertRaises(ValueError):goals.save(source,self.db,111,True)
+        with self.assertRaises(ValueError):goals.delete(-1,self.db,111,True)
+        source.pop('id')
+        source['items'][0]['speed']=100
+        goals.save(source,self.db,111,True)
+        goal=goals.save(source,self.db,111)
+        core.init_db(self.db)
+        self.assertEqual(goals.definition(goal,self.db,111)['items'][0]['speed'],100)
+        self.assertEqual(goals.definition(-1,self.db,222,True)['items'][0]['speed'],360)
+        self.assertEqual(len(goals.catalog(self.db,111)['templates']),1)
+        self.assertEqual(goals.catalog(self.db,222)['templates'],[])
+        fixed=goals.definition(-6,self.db,111,True)
+        self.assertEqual(len(fixed['items']),364)
+        fixed.pop('id')
+        with self.assertRaises(ValueError):goals.save(fixed,self.db,111)
+        fixed.update(date_from='2027-01-01',date_to='2027-01-31')
+        self.assertGreater(goals.save(fixed,self.db,111),0)
 
     def test_fresh_install_has_no_personal_data_or_automatic_legacy_import(self):
         root=Path(self.temp.name)/'source';(root/'config').mkdir(parents=True);(root/'legacy').mkdir()

@@ -231,6 +231,21 @@ test('daily chart offers to fetch missing race times even when speeds are comple
   assert.match(f.node('#details-content').innerHTML,/00:01:38/);
 });
 
+test('built-in templates support new goals and copies alongside editable personal templates',()=>{
+  const f=fixture();
+  f.run(`state.catalog={templates:[{id:1,name:'Мой шаблон',total:1,period_type:'rolling',rolling:'week'}],
+    builtin_templates:[{id:-6,name:'Кащей-320. УК',total:364,period_type:'fixed'}]};renderTemplates()`);
+  const html=f.node('#settings-content').innerHTML;
+  assert.match(html,/Мои шаблоны · 1/);
+  assert.match(html,/1 словарь · Неделя/);
+  assert.match(html,/data-edit-template="1"/);
+  assert.match(html,/Встроенные шаблоны · 1/);
+  assert.match(html,/364 словаря/);
+  assert.match(html,/data-use-template="-6"/);
+  assert.match(html,/data-copy-template="-6"/);
+  assert.doesNotMatch(html,/data-edit-template="-6"/);
+});
+
 test('fixed template hides mandatory dates until an independent goal is created',()=>{
   const f=fixture();f.node('#period-type').value='fixed';
   f.run(`editorKind='template';updatePeriodFields();`);assert.equal(f.node('#goal-from').required,false);assert.equal(f.node('#from-field').hidden,true);
