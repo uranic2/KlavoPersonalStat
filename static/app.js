@@ -46,7 +46,7 @@ async function request(url,body){
 async function loadData(){
   const requestId=++state.loading;
   const selection={goal:state.goal,group:state.group};
-  state.viewLoading=true;$('#refresh').disabled=true;$('#view-loading').hidden=false;$('#dashboard-view').setAttribute('aria-busy','true');
+  state.viewLoading=true;$('#refresh').disabled=$('#refresh-activity').disabled=true;$('#view-loading').hidden=false;$('#dashboard-view').setAttribute('aria-busy','true');
   try{
     const missingAsNull=(promise,message)=>promise.catch(exc=>{if(exc.message===message)return null;throw exc;});
     const [data,catalog,goalData]=await Promise.all([
@@ -66,7 +66,7 @@ async function loadData(){
     if(state.committed){Object.assign(state,state.committed);if(state.goal)localStorage.setItem('klavo-goal',state.goal);else localStorage.removeItem('klavo-goal');localStorage.setItem('klavo-group',state.group);renderNavigation();}
     error('Не удалось загрузить выбранный экран: '+exc.message);throw exc;
   }finally{
-    if(requestId===state.loading){state.viewLoading=false;$('#view-loading').hidden=true;$('#dashboard-view').setAttribute('aria-busy','false');$('#refresh').disabled=state.jobRunning;$('#add-group').disabled=state.jobRunning;$('#edit-group').disabled=state.jobRunning;}
+    if(requestId===state.loading){state.viewLoading=false;$('#view-loading').hidden=true;$('#dashboard-view').setAttribute('aria-busy','false');$('#refresh').disabled=$('#refresh-activity').disabled=state.jobRunning;$('#add-group').disabled=state.jobRunning;$('#edit-group').disabled=state.jobRunning;}
   }
 }
 function renderProfileLink(profile){
@@ -96,7 +96,89 @@ function renderNavigation(){
   $('#groups').innerHTML=html;
 }
 function currentGroup(){return state.data.groups.find(g=>String(g.id)===state.group);}
+const activityLabels={seconds:'Время тренировок',dictionaries:'Словарей'};
+const activityRanges={day:'Сегодня',week:'С начала недели',month:'С начала месяца'};
+const activityValue=(key,value)=>key==='seconds'?trainingTime(value):String(value??'—');
+function activityDates({start,end}){
+  return start===end?fmtDate(start):fmtDate(start)+' – '+fmtDate(end);
+}
+function activityDelta(key,current,previous){
+  if(current==null||previous==null)return '';
+  const diff=current-previous;
+  const sign=diff>0?'+':diff<0?'−':'';
+  const color=diff>0?'gain':diff<0?'loss':'';
+  const value=activityValue(key,Math.abs(diff)).replace(/^00:/,'');
+  return `<span class="activity-delta ${color}">${sign}${value}</span>`;
+}
+function renderActivity(data){
+  $('#activity').hidden=!data;
+  if(!data)return;
+  let incomplete=false;
+  $('#activity-values').innerHTML=Object.entries(activityLabels).map(([key,label])=>{
+    const buttons=Object.entries(activityRanges).map(([period,name])=>{
+      const {current,previous}=data.periods[period];
+      const value=activityValue(key,current[key]);
+      if(current[key]==null||previous[key]==null)incomplete=true;
+      const info=`${label} · ${name} · ${activityDates(current)} — ${value}\n${activityDates(previous)} — ${activityValue(key,previous[key])}`;
+      return `<button type="button" class="activity-value" data-period="${period}" data-metric="${key}" aria-haspopup="dialog"
+        title="${esc(info)}&#10;Открыть график" aria-label="${esc(info)}. Открыть график">
+        <strong>${value}</strong>${activityDelta(key,current[key],previous[key])}</button>`;
+    }).join('');
+    return `<div class="activity-row"><span>${label}</span>${buttons}</div>`;
+  }).join('');
+  const stamp=data.synced_at?new Date(data.synced_at).toLocaleString('ru',{timeZone:'Europe/Moscow',hour:'2-digit',minute:'2-digit'}):'';
+  $('#refresh-activity').title='Обновить сводку по всем словарям'+(stamp?' · Обновлено в '+stamp+' мск':'');
+  $('#activity-note').hidden=!!stamp&&!incomplete;
+  $('#activity-note').textContent=!stamp?'Показаны загруженные данные. Нажмите ↻ для обновления всего профиля.':'Для части заездов время недоступно. Такие итоги отмечены прочерком.';
+}
+
+function showActivityChart(period,key){
+  const {current,previous}=state.data.activity.periods[period];
+  const value=n=>activityValue(key,n);
+  const title=(key==='seconds'?activityLabels.seconds:'Количество словарей')+' · '+activityRanges[period];
+  $('#activity-title').textContent=title;
+  const points=current.days.map((d,i)=>[d,previous.days[i]]);
+  const max=Math.max(1,...points.flat().map(d=>d?.[key]??0));
+  const legend=[current,previous].map((p,i)=>`<span class="series-${i}">● ${activityDates(p)} <b>${value(p[key])}</b></span>`).join('');
+  const details=points.map(pair=>pair.map(d=>d?fmtDate(d.day)+' · '+value(d[key]):'Нет такой даты').join('   /   '));
+  const bars=points.map((pair,i)=>{
+    const columns=pair.map((d,j)=>{
+      if(d?.[key]==null)return '<span class="bar-missing">–</span>';
+      const height=100*d[key]/max;
+      return `<svg class="series-${j}" aria-hidden="true"><rect width="100%" y="${100-height}%" height="${height}%" rx="2"/></svg>`;
+    }).join('');
+    const label=points.length===1?'':fmtDate(pair[0].day).slice(0,2);
+    const extra=points.length>7&&i%5!==0;
+    return `<button type="button" data-index="${i}" aria-label="${esc(details[i])}">${columns}<small class="${extra?'extra-day':''}">${label}</small></button>`;
+  }).join('');
+  const note=key==='seconds'?'Время заездов за каждый день, чч:мм:сс.':'В каждом столбце — уникальные словари за день. В итоге за период повторы исключены.';
+  $('#activity-chart').innerHTML=`<div class="activity-legend">${legend}</div>
+    <div class="activity-plot">
+      <div class="activity-scale"><span>${value(max)}</span><span>${value(0)}</span></div>
+      <div class="activity-bars">${bars}</div>
+    </div>
+    <output id="activity-point"></output><div class="hint">${note} Время московское.</div>`;
+  const highlight=i=>{
+    $('#activity-point').textContent=details[i];
+    document.querySelectorAll('.activity-bars button').forEach((el,j)=>el.classList.toggle('selected',i===j));
+  };
+  const select=e=>{
+    const button=e.target.closest('[data-index]');
+    if(button)highlight(Number(button.dataset.index));
+  };
+  const plot=$('.activity-bars');
+  for(const event of ['pointerover','focusin','click'])plot.addEventListener(event,select);
+  highlight(points.length-1);
+  $('#activity-dialog').showModal();
+}
+$('#activity-values').onclick=e=>{
+  const button=e.target.closest('button[data-metric]');
+  if(button)showActivityChart(button.dataset.period,button.dataset.metric);
+};
+$('#activity-close').onclick=()=>$('#activity-dialog').close();
+
 function renderHeader(){
+  renderActivity(state.data.activity);
   if(state.goalData){renderGoalHeader();return;}
   const d=state.data,g=currentGroup();
   $('#group-title').textContent=g?g.name:'Все словари';
@@ -142,7 +224,8 @@ async function poll(){
   try{
     const job=await request('/api/status');
     const wasRunning=state.jobRunning;state.jobRunning=job.running;
-    $('#refresh').disabled=job.running||state.viewLoading;$('#add-group').disabled=job.running;$('#edit-group').disabled=job.running;
+    $('#refresh').disabled=job.running||state.viewLoading;$('#refresh-activity').disabled=job.running||state.viewLoading;
+    $('#add-group').disabled=job.running;$('#edit-group').disabled=job.running;
     $('#refresh').classList.toggle('refreshing',job.running);
     updateRefreshButtons(job.running||refreshPending);
     if(!job.running&&wasRunning&&detailsContext?.type==='chart'){const ctx=detailsContext;loadChart(ctx).catch(e=>{if(currentDetails(ctx))detailMessage(e.message);});}
@@ -172,11 +255,13 @@ $('#search').addEventListener('input',()=>{state.page=0;renderTable();});
 $('#filter').addEventListener('change',()=>{state.page=0;renderTable();});
 $('#prev').onclick=()=>{state.page--;renderTable();};$('#next').onclick=()=>{state.page++;renderTable();};
 $('#table-head').onclick=event=>{const button=event.target.closest('[data-sort]');if(!button)return;if(state.sort===button.dataset.sort)state.direction*=-1;else{state.sort=button.dataset.sort;state.direction=state.sort==='name'?1:-1;}state.page=0;renderTable();};
-$('#refresh').onclick=async()=>{
-  $('#refresh').disabled=true;error('');
-  try{await request('/api/sync',state.goal?{goal_id:Number(state.goal)}:{group_id:state.group==='all'?null:Number(state.group)});await poll();}
-  catch(exc){error(exc.message);$('#refresh').disabled=false;}
-};
+async function refreshDashboard(body){
+  $('#refresh').disabled=$('#refresh-activity').disabled=true;error('');
+  try{await request('/api/sync',body);await poll();}
+  catch(exc){error(exc.message);$('#refresh').disabled=$('#refresh-activity').disabled=false;}
+}
+$('#refresh').onclick=()=>refreshDashboard(state.goal?{goal_id:Number(state.goal)}:{group_id:state.group==='all'?null:Number(state.group)});
+$('#refresh-activity').onclick=()=>refreshDashboard({activity:true});
 function openGroup(edit){
   state.editing=edit?currentGroup():null;state.deleteConfirm=false;
   $('#group-form').reset();$('#form-error').hidden=true;$('#delete-hint').hidden=true;$('#import-details').open=false;

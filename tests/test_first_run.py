@@ -41,6 +41,15 @@ class FirstRunTests(unittest.TestCase):
             with self.assertRaises(ValueError):profiles.select(invalid,self.db)
         self.assertEqual(profiles.active(self.db),999)
 
+    def test_cli_sync_updates_groups_and_profile_durations(self):
+        with patch('core.DB',self.db),patch('server.ACTIVE_USER',None), \
+                patch('sys.argv',['server.py','--profile','999','--sync']), \
+                patch('core.sync') as groups,patch('history.sync_activity') as profile:
+            server.main()
+        for sync in (groups,profile):
+            sync.assert_called_once()
+            self.assertEqual(sync.call_args.kwargs['user_id'],999)
+
     def test_empty_install_serves_welcome_page_and_profile_setup_api(self):
         core.init_db(self.db)
         with patch('core.DB',self.db),patch('server.ACTIVE_USER',None):
@@ -49,6 +58,7 @@ class FirstRunTests(unittest.TestCase):
             base=f'http://127.0.0.1:{http.server_port}'
             try:
                 html=urlopen(base+'/').read().decode();self.assertIn('setup-profile-form',html)
+                self.assertIn(f'<small id="app-version">v{core.app_version()}</small>',html)
                 data=json.load(urlopen(base+'/api/bootstrap'));self.assertIsNone(data['profile'])
                 req=Request(base+'/api/profile/select',data=json.dumps({'value':'123456'}).encode(),headers={'X-Klavo-Token':data['token'],'Content-Type':'application/json'})
                 self.assertEqual(json.load(urlopen(req))['profile']['id'],123456)

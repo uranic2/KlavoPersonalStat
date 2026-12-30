@@ -68,7 +68,9 @@ class CoreTests(unittest.TestCase):
         return [
             {'ok':1,'gametypes':{'voc-812':{'name':'Левая'}}},
             {'ok':1,'gametype':{'name':'Левая'},'info':{'best_speed':308,'num_races':5,'avg_speed':270,'updated':'2026-11-03 12:00:00'},'best_speed_post':{'message':{'speed':308},'date':timestamp('2026-10-26T15:58:12')}},
-            {'ok':1,'list':[{'date':timestamp('2026-10-26T00:00:00'),'max_speed':308,'avg_speed':280,'cnt':3},{'date':timestamp('2026-11-02T00:00:00'),'max_speed':308,'avg_speed':290,'cnt':2}]}
+            {'ok':1,'list':[{'date':timestamp('2026-10-26T00:00:00'),'max_speed':308,'avg_speed':280,'cnt':3},{'date':timestamp('2026-11-02T00:00:00'),'max_speed':308,'avg_speed':290,'cnt':2}]},
+            {'ok':1,'list':[dict(id=i,time=30,date=timestamp('2026-10-26')) for i in (1,2,3)]},
+            {'ok':1,'list':[dict(id=i,time=60,date=timestamp('2026-11-02')) for i in (4,5)]}
         ]
 
     def test_sync_uses_record_post_and_daily_maxima_without_duplicates(self):
@@ -77,6 +79,7 @@ class CoreTests(unittest.TestCase):
             core.sync(gid,path=self.db)
             result=core.dashboard(gid,self.db)
         row=next(r for r in result['rows'] if r['id']==812)
+        self.assertEqual(result['activity']['periods']['month']['current']['seconds'],120)
         self.assertEqual((row['record'],row['record_date'],row['month_max'],row['month_date'],row['month_races']),(308,'2026-10-26',308,'2026-10-26',5))
         unplayed=next(r for r in result['rows'] if r['id']==853)
         self.assertIsNone(unplayed['record'])

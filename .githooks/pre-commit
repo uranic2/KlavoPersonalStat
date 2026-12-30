@@ -1,0 +1,22 @@
+#!/bin/sh
+set -eu
+
+# The first commit of VERSION establishes the release baseline.
+git cat-file -e :VERSION 2>/dev/null || exit 0
+version=$(git show :VERSION)
+if ! printf '%s\n' "$version" | grep -Eq '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'; then
+    echo 'VERSION must contain a version like 0.1.0' >&2
+    exit 1
+fi
+
+# Respect a staged release number and do not bump twice after an aborted commit.
+previous=$(git show HEAD:VERSION 2>/dev/null) || exit 0
+[ "$version" = "$previous" ] || exit 0
+if ! git diff --quiet -- VERSION; then
+    echo 'VERSION has unstaged changes. Stage the intended version before committing.' >&2
+    exit 1
+fi
+
+patch=${version##*.}
+printf '%s.%s\n' "${version%.*}" "$((patch + 1))" > VERSION
+git add -- VERSION

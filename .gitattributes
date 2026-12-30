@@ -5,3 +5,5 @@
 *.html text eol=lf
 *.md text eol=lf
 *.cmd text eol=crlf
+.githooks/* text eol=lf
+VERSION text eol=lf

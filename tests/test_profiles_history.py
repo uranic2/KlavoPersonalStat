@@ -75,10 +75,15 @@ class ProfileHistoryTests(unittest.TestCase):
     def test_single_sync_requests_only_one_vocabulary_and_commits_atomically(self):
         sec=int(dt.datetime(2026,11,3,tzinfo=core.MSK).timestamp())
         replies=[dict(ok=1,gametypes={'voc-812':{},'voc-853':{}}),dict(ok=1,gametype={'name':'Test'},info={'best_speed':400,'num_races':2}),dict(ok=1,list=[dict(date={'sec':sec},max_speed=400,avg_speed=350,cnt=2)])]
+        replies.append(dict(ok=1,list=[dict(id=i,date={'sec':sec},time=t) for i,t in [(1,41),(2,49)]]))
         with patch('core.api',side_effect=replies) as api:
             history.sync_vocs([812],'2026-11-03','2026-11-03',path=self.db,user_id=999)
         self.assertTrue(all(c.kwargs.get('userId')==999 for c in api.call_args_list))
         self.assertFalse(any(c.kwargs.get('gametype')=='voc-853' for c in api.call_args_list))
+        self.assertEqual(api.call_args_list[-1].kwargs['grouping'],'none')
+        chart=history.chart(812,'2026-11-03','2026-11-03',self.db,999,today=dt.date(2026,11,3))
+        self.assertTrue(chart['time_complete'])
+        self.assertEqual(chart['rows'][0]['training_seconds'],90)
         with core.connect(self.db) as c:
             before=[tuple(r) for r in c.execute('SELECT * FROM daily_stats WHERE user_id=999')]
             self.assertEqual(c.execute('SELECT user_id FROM app_runs ORDER BY id DESC').fetchone()[0],999)
@@ -90,8 +95,20 @@ class ProfileHistoryTests(unittest.TestCase):
         with core.connect(self.db) as c:goals.cover(c,812,'daily','2026-11-01','2026-11-01',core.now(),999)
         d=history.chart(812,'2026-11-01','2026-11-03',self.db,999,today=dt.date(2026,11,2))
         self.assertEqual([r['races'] for r in d['rows']],[0,None,None]);self.assertFalse(d['complete'])
+        self.assertEqual([r['training_seconds'] for r in d['rows']],[0,None,None])
         with patch('core.api') as api:
             history.sync_vocs([812],'2027-01-01','2027-01-02',path=self.db,today=dt.date(2026,11,3));api.assert_not_called()
+
+    def test_chart_marks_changed_day_as_missing_time(self):
+        date='2026-11-01'
+        with core.connect(self.db) as c:
+            goals.cover(c,812,'daily',date,date,core.now(),999)
+            c.execute('INSERT INTO daily_stats VALUES(?,?,?,?,?,?,?)',(999,812,date,350,330,3,core.now()))
+            c.execute('INSERT INTO app_training_days VALUES(?,?,?,?,?,?,?)',(999,812,date,2,350,330,75))
+        chart=history.chart(812,date,date,self.db,999,today=dt.date(2026,11,1))
+        self.assertTrue(chart['complete'])
+        self.assertFalse(chart['time_complete'])
+        self.assertIsNone(chart['rows'][0]['training_seconds'])
 
     def test_word_counts_unicode_occurrences_duplicates_and_invalid_evidence(self):
         text="Ёж, ёж! еЖ; по-русски l'amour"

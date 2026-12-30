@@ -45,11 +45,15 @@ def day_seconds(user_id,voc,day,count):
     return seconds
 
 
-def collect_times(collected,start,end,user_id,path,progress):
+def collect_times(collected,start,end,user_id,path,progress,include_profile=False):
     # Daily summaries have no duration. Reuse a verified day across goals
     # while its count and speed statistics still match the site.
     pending={}
     with core.connect(path) as c:
+        if include_profile:
+            for r in core.training_days(c,user_id,start,end):
+                if r['voc_id'] not in collected and r['seconds'] is None:
+                    pending[r['voc_id'],r['day']]=(r['races'],r['max_speed'],r['avg_speed'])
         for voc,(_,days) in collected.items():
             if not days:continue
             cached={r['day']:(r['races'],r['max_speed'],r['avg_speed']) for r in c.execute(
@@ -74,6 +78,52 @@ def collect_times(collected,start,end,user_id,path,progress):
     return results,len(results)!=len(pending)
 
 
+def save_days(c,user_id,voc,days,start,end,fetched):
+    c.execute('DELETE FROM daily_stats WHERE user_id=? AND voc_id=? AND day BETWEEN ? AND ?',(user_id,voc,start,end))
+    for d in days:
+        date=core.day(d['date'])
+        if start<=date<=end:
+            c.execute('INSERT OR REPLACE INTO daily_stats VALUES(?,?,?,?,?,?,?)',(user_id,voc,date,d['max_speed'],d['avg_speed'],d['cnt'],fetched))
+    goals.cover(c,voc,'daily',start,end,fetched,user_id)
+
+
+def sync_activity(progress=lambda **kw:None,path=None,user_id=core.USER_ID,today=None):
+    """Refresh all vocabulary modes, including those outside the local catalog."""
+    profiles.get(user_id,path)
+    today=today or dt.datetime.now(core.MSK).date()
+    start=core.activity_periods(today)['month'][1].isoformat()
+    end=today.isoformat()
+    fetched=core.now()
+    overview=core.api('get-stats-overview',userId=user_id)['gametypes']
+    refresh=[]
+    with core.connect(path) as c:
+        for key,entry in overview.items():
+            if not re.fullmatch(r'voc-\d+',key):continue
+            voc=int(key[4:])
+            updated=(entry.get('info') or {}).get('updated') or ''
+            if updated and updated[:10]<start:continue
+            # Combining older ranges can miss races run after a mid-day refresh.
+            if updated and c.execute("""SELECT 1 FROM app_coverage WHERE user_id=? AND voc_id=?
+                AND kind='daily' AND date_from<=? AND date_to>=? AND substr(fetched_at,1,19)>?""",
+                (user_id,voc,start,updated[:10],updated.replace(' ','T'))).fetchone():continue
+            refresh.append(voc)
+    collected={}
+    for i,voc in enumerate(refresh):
+        progress(message=f'Сводка по профилю · словарь №{voc}',done=i,total=len(refresh))
+        days=core.api('get-stats-details-data',userId=user_id,gametype=f'voc-{voc}',
+                      fromDate=start,toDate=end,grouping='day')['list']
+        collected[voc]=(None,days)
+    times,incomplete=collect_times(collected,start,end,user_id,path,progress,include_profile=True)
+    with core.connect(path) as c:
+        for voc,(_,days) in collected.items():
+            save_days(c,user_id,voc,days,start,end,fetched)
+        c.executemany('INSERT OR REPLACE INTO app_training_days VALUES(?,?,?,?,?,?,?)',times)
+        goals.cover(c,0,'activity',start,end,fetched,user_id)
+    message='Сводка по профилю обновлена.'
+    if incomplete:message+=' Время тренировок загружено не полностью.'
+    progress(message=message,done=1,total=1)
+
+
 def probe(voc,start,end,user_id):
     # This is the site's verified detailed-statistics endpoint. No inferred
     # fields or pagination contracts are treated as word-error evidence.
@@ -96,7 +146,7 @@ def sync_message(items,start,end):
     return f'Загружены данные о результатах заездов для {dictionaries} {period}.'
 
 
-def sync_vocs(identifiers,start,end,progress=lambda **kw:None,path=None,user_id=core.USER_ID,today=None,errors=False,training=False):
+def sync_vocs(identifiers,start,end,progress=lambda **kw:None,path=None,user_id=core.USER_ID,today=None,errors=False,training=True):
     profiles.get(user_id,path)
     start,end,effective=dates(start,end,today)
     ids=list(dict.fromkeys(identifiers))
@@ -136,11 +186,7 @@ def sync_vocs(identifiers,start,end,progress=lambda **kw:None,path=None,user_id=
             c.executemany('INSERT OR REPLACE INTO app_training_days VALUES(?,?,?,?,?,?,?)',times)
             c.execute('INSERT INTO app_raw VALUES(?,?,?,?)',(run,0,'overview',json.dumps(overview,ensure_ascii=False)))
             for voc,(details,days) in collected.items():
-                c.execute('DELETE FROM daily_stats WHERE user_id=? AND voc_id=? AND day>=? AND day<=?',(user_id,voc,start,effective))
-                for d in days:
-                    date=core.day(d['date'])
-                    if start<=date<=effective:c.execute('INSERT OR REPLACE INTO daily_stats VALUES(?,?,?,?,?,?,?)',(user_id,voc,date,d['max_speed'],d['avg_speed'],d['cnt'],fetched))
-                goals.cover(c,voc,'daily',start,effective,fetched,user_id)
+                save_days(c,user_id,voc,days,start,effective,fetched)
                 if details:
                     c.execute('UPDATE app_vocs SET name=? WHERE id=?',(details['gametype']['name'],voc));goals.evidence(c,voc,details,user_id)
                     info=details.get('info',{});post=details.get('best_speed_post');record=info.get('best_speed')
@@ -163,7 +209,7 @@ def chart(voc,start,end,path=None,user_id=core.USER_ID,today=None):
     item=vocabulary(voc,user_id,path);start,end,effective=dates(start,end,today)
     with core.connect(path) as c:
         intervals=[dict(r) for r in c.execute("SELECT * FROM app_coverage WHERE user_id=? AND voc_id=? AND kind='daily' AND date_to>=? AND date_from<=?",(user_id,voc,start,effective))]
-        stats={r['day']:dict(r) for r in c.execute('SELECT * FROM daily_stats WHERE user_id=? AND voc_id=? AND day>=? AND day<=?',(user_id,voc,start,effective))}
+        stats={r['day']:r for r in core.training_days(c,user_id,start,effective,voc)}
     complete,fetched=goals.coverage(intervals,start,effective) if start<=effective else (False,None)
     # Bound chart payload size without limiting the existing goal history.
     if (dt.date.fromisoformat(end)-dt.date.fromisoformat(start)).days>3660:raise ValueError('Для графика выберите не более десяти лет.')
@@ -171,9 +217,12 @@ def chart(voc,start,end,path=None,user_id=core.USER_ID,today=None):
     while cursor.isoformat()<=end:
         day=cursor.isoformat();known=day<=effective and any(x['date_from']<=day<=x['date_to'] for x in intervals)
         row=stats.get(day)
-        rows.append(dict(day=day,max_speed=row['max_speed'] if row else None,avg_speed=row['avg_speed'] if row else None,races=row['races'] if row else 0 if known else None,known=known or row is not None))
+        rows.append(dict(day=day,max_speed=row['max_speed'] if row else None,avg_speed=row['avg_speed'] if row else None,
+                         races=row['races'] if row else 0 if known else None,known=known or row is not None,
+                         training_seconds=row['seconds'] if row else 0 if known else None))
         cursor+=dt.timedelta(days=1)
-    return dict(vocabulary=item,period_from=start,period_to=end,complete=complete,fetched_at=fetched,rows=rows,future=start>effective)
+    return dict(vocabulary=item,period_from=start,period_to=end,complete=complete,fetched_at=fetched,rows=rows,
+                time_complete=all(r['seconds'] is not None for r in stats.values()),future=start>effective)
 
 
 def word_tokens(text):

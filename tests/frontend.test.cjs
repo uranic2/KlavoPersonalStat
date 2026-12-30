@@ -201,6 +201,36 @@ test('chart gaps stay disconnected and single points remain visible',()=>{
   assert.match(svg,/d="M[^L]*M/);assert.equal((svg.match(/<circle /g)||[]).length,2);assert.match(svg,/Требование: 450/);
 });
 
+test('expanded charts restore on Escape or close without resetting the content',()=>{
+  const f=fixture(),dialog=f.node('#details-dialog'),button=f.node('.chart-size');
+  let expanded=false;
+  dialog.classList={toggle:(name,on)=>{expanded=on;},contains:()=>expanded};
+  dialog.querySelector=()=>({before(){}});
+  f.ctx.document.createElement=()=>button;
+  f.run("setupChartSize($('#details-dialog'))");
+  assert.equal(button.title,'На всю страницу');
+  button.onclick();
+  assert.equal(expanded,true);
+  assert.equal(button.title,'Свернуть');
+  let intercepted=0;
+  const event={preventDefault(){intercepted++;}};
+  dialog.handlers.cancel(event);
+  assert.equal(expanded,false);
+  dialog.handlers.cancel(event);
+  assert.equal(intercepted,1);
+  button.onclick();dialog.handlers.close();
+  assert.equal(expanded,false);
+});
+
+test('daily chart offers to fetch missing race times even when speeds are complete',()=>{
+  const f=fixture();
+  f.run("renderChart({rows:[{day:'2026-12-29',known:true,races:2}],complete:true,time_complete:false},{})");
+  assert.equal(f.node('#details-load').hidden,false);
+  f.run("renderChart({rows:[{day:'2026-12-29',known:true,races:2,training_seconds:98}],complete:true,time_complete:true},{})");
+  assert.equal(f.node('#details-load').hidden,true);
+  assert.match(f.node('#details-content').innerHTML,/00:01:38/);
+});
+
 test('fixed template hides mandatory dates until an independent goal is created',()=>{
   const f=fixture();f.node('#period-type').value='fixed';
   f.run(`editorKind='template';updatePeriodFields();`);assert.equal(f.node('#goal-from').required,false);assert.equal(f.node('#from-field').hidden,true);
@@ -310,4 +340,24 @@ test('sync progress retains its counter and failures never show the success pane
   await f.run('poll()');
   assert.equal(f.node('#sync-box').hidden,true);
   assert.match(f.node('#error-box').textContent,/Предыдущие данные сохранены/);
+});
+
+test('profile metrics show signed comparisons and open the selected daily graph',()=>{
+  const f=fixture();
+  const sample=(day,seconds,dictionaries)=>({start:day,end:day,seconds,dictionaries,days:[{day,seconds,dictionaries}]});
+  const period={current:sample('2026-12-30',100,2),previous:sample('2026-12-29',10,4)};
+  f.ctx.activity={periods:{day:period,week:period,month:period},synced_at:'2026-12-30T12:00:00+03:00'};
+  f.run('state.data={activity};renderActivity(activity)');
+  const html=f.node('#activity-values').innerHTML;
+  assert.equal((html.match(/data-metric=/g)||[]).length,6);
+  assert.match(html,/gain">\+01:30/);
+  assert.match(html,/loss">−2/);
+  assert.equal(f.run("activityDelta('seconds',null,10)"),'');
+  assert.doesNotMatch(f.run("activityDelta('dictionaries',0,0)"),/gain|loss/);
+  f.node('#activity-dialog').showModal=()=>{f.node('#activity-dialog').open=true;};
+  f.node('#activity-values').onclick({target:{closest:()=>({dataset:{period:'day',metric:'seconds'}})}});
+  assert.equal(f.node('#activity-dialog').open,true);
+  assert.match(f.node('#activity-title').textContent,/Время тренировок/);
+  assert.match(f.node('#activity-point').textContent,/30.12.2026 · 00:01:40.*29.12.2026 · 00:00:10/);
+  assert.equal((f.node('#activity-chart').innerHTML.match(/<rect /g)||[]).length,2);
 });

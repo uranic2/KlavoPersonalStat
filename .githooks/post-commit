@@ -1,0 +1,9 @@
+#!/bin/sh
+set -eu
+
+# A path-limited commit uses a temporary index. Reconcile only the old
+# VERSION entry it left behind, never an independently staged change.
+git diff --cached --quiet -- VERSION && exit 0
+git diff --quiet HEAD -- VERSION || exit 0
+git diff --cached --quiet HEAD^ -- VERSION || exit 0
+git add -- VERSION

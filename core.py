@@ -18,6 +18,13 @@ MSK = dt.timezone(dt.timedelta(hours=3))
 BASE = 'https://klavogonki.ru'
 
 
+def app_version():
+    version=(ROOT / 'VERSION').read_text(encoding='ascii').strip()
+    if not re.fullmatch(r'\d+\.\d+\.\d+',version):
+        raise ValueError('Некорректный номер версии в файле VERSION.')
+    return version
+
+
 def period(today=None):
     today = today or dt.datetime.now(MSK).date()
     year, month = (today.year - 1, 12) if today.month == 1 else (today.year, today.month - 1)
@@ -48,7 +55,7 @@ def connect(path=None):
 def fetch(url):
     for attempt in range(3):
         try:
-            with urlopen(Request(url, headers={'User-Agent': 'KlavoPersonalStat/1.0 (personal statistics)'}), timeout=25) as response:
+            with urlopen(Request(url, headers={'User-Agent': f'KlavoPersonalStat/{app_version()} (personal statistics)'}), timeout=25) as response:
                 text = response.read().decode('utf-8')
                 if 'Access from foreign IP' in text:
                     raise RuntimeError('Клавогонки ограничили доступ с текущего IP-адреса.')
@@ -266,6 +273,58 @@ def delete_group(gid,path=None,user_id=USER_ID):
         conn.execute('DELETE FROM app_groups WHERE id=?',(gid,))
 
 
+def activity_periods(today):
+    day=dt.timedelta(days=1)
+    week=today-dt.timedelta(days=today.weekday())
+    month=today.replace(day=1)
+    previous_month=(month-day).replace(day=1)
+    return {
+        'day':(today,today-day,today-day),
+        'week':(week,week-7*day,today-7*day),
+        'month':(month,previous_month,min(previous_month+(today-month),month-day)),
+    }
+
+
+def training_days(conn,user_id,start,end,voc=None):
+    query='''SELECT d.*,t.seconds FROM daily_stats d
+        LEFT JOIN app_training_days t ON t.user_id=d.user_id AND t.voc_id=d.voc_id AND t.day=d.day
+            AND t.races=d.races AND t.max_speed IS d.max_speed AND t.avg_speed IS d.avg_speed
+        WHERE d.user_id=? AND d.day BETWEEN ? AND ? AND d.races>0'''
+    params=[user_id,start,end]
+    if voc is not None:
+        query+=' AND d.voc_id=?'
+        params.append(voc)
+    return conn.execute(query,params)
+
+
+def activity_summary(conn,user_id,today):
+    periods=activity_periods(today)
+    start=periods['month'][1].isoformat()
+    end=today.isoformat()
+    sync=conn.execute("""SELECT MAX(fetched_at) FROM app_coverage WHERE user_id=? AND voc_id=0
+        AND kind='activity' AND date_from<=? AND date_to>=?""",(user_id,start,end)).fetchone()[0]
+    by_day={}
+    for row in training_days(conn,user_id,start,end):
+        by_day.setdefault(row['day'],[]).append(row)
+
+    def metrics(rows):
+        count=len({r['voc_id'] for r in rows}) if rows or sync else None
+        seconds=None
+        if count is not None and all(r['seconds'] is not None for r in rows):
+            seconds=sum(r['seconds'] for r in rows)
+        return dict(dictionaries=count,seconds=seconds)
+
+    def totals(first,last):
+        dates=[(first+dt.timedelta(days=i)).isoformat() for i in range((last-first).days+1)]
+        return dict(start=dates[0],end=dates[-1],
+                    days=[dict(day=d,**metrics(by_day.get(d,[]))) for d in dates],
+                    **metrics([r for d in dates for r in by_day.get(d,[])]))
+
+    return dict(synced_at=sync,periods={
+        name:dict(current=totals(first,today),previous=totals(a,b))
+        for name,(first,a,b) in periods.items()})
+
+
 def dashboard(group_id=None,path=None,user_id=USER_ID):
     start,end=period()
     with connect(path) as conn:
@@ -288,11 +347,12 @@ def dashboard(group_id=None,path=None,user_id=USER_ID):
             best=min(days,key=lambda d:(-d['max_speed'],d['day'])) if days else None
             row.update(month_max=best['max_speed'] if best else None,month_date=best['day'] if best else None,month_races=sum(d['races'] for d in days))
         last=conn.execute("SELECT finished_at FROM app_runs WHERE state='done' AND user_id=? ORDER BY id DESC LIMIT 1",(user_id,)).fetchone()
+        activity=activity_summary(conn,user_id,dt.date.fromisoformat(end))
     import profiles
-    return dict(profile=profiles.get(user_id,path),user_id=user_id,period_from=start,period_to=end,groups=groups,rows=rows,last_sync=last['finished_at'] if last else None)
+    return dict(profile=profiles.get(user_id,path),user_id=user_id,period_from=start,period_to=end,groups=groups,rows=rows,last_sync=last['finished_at'] if last else None,activity=activity)
 
 
 def sync(group_id=None,progress=lambda **kw:None,path=None,user_id=USER_ID):
     import history
     data=dashboard(group_id,path,user_id)
-    return history.sync_vocs([r['id'] for r in data['rows']],data['period_from'],data['period_to'],progress,path,user_id)
+    return history.sync_vocs([r['id'] for r in data['rows']],data['period_from'],data['period_to'],progress,path,user_id,training=True)

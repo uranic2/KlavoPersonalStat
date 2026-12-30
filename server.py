@@ -38,19 +38,21 @@ def progress(**values):
     with STATE_LOCK:STATE.update(values)
 
 
-def start_sync(gid,goal_id=None,user_id=core.USER_ID,voc_id=None,date_from=None,date_to=None):
+def start_sync(gid,goal_id=None,user_id=core.USER_ID,voc_id=None,date_from=None,date_to=None,activity=False):
     profiles.get(user_id)
     if not LOCK.acquire(blocking=False):raise ValueError('Обновление уже выполняется. Дождитесь завершения.')
     progress(user_id=user_id,running=True,error=None,message='Начинаем обновление…',done=0,total=0)
     def work():
         try:
-            if voc_id is not None:
+            if activity:
+                history.sync_activity(progress,user_id=user_id)
+            elif voc_id is not None:
                 if goal_id is not None:
                     d=goals.dashboard(goal_id,user_id=user_id)
                     if not any(r['id']==voc_id for r in d['rows']):raise ValueError('Словарь не входит в цель.')
                     start,end=d['period_from'],d['period_to']
                 else:start,end=(date_from,date_to) if date_from and date_to else core.period()
-                history.sync_vocs([voc_id],start,end,progress,user_id=user_id,training=goal_id is not None)
+                history.sync_vocs([voc_id],start,end,progress,user_id=user_id,training=True)
             elif goal_id is not None:goals.sync(goal_id,progress,user_id=user_id)
             else:core.sync(gid,progress,user_id=user_id)
         except Exception as exc:
@@ -114,7 +116,10 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if parsed.path in STATIC_FILES:
                 filename,mime=STATIC_FILES[parsed.path]
-                return self.send((core.ROOT/'static'/filename).read_bytes(),content_type=mime+'; charset=utf-8')
+                content=(core.ROOT/'static'/filename).read_bytes()
+                if filename=='index.html':
+                    content=content.replace(b'{{APP_VERSION}}',core.app_version().encode('ascii'))
+                return self.send(content,content_type=mime+'; charset=utf-8')
             if parsed.path=='/api/bootstrap':return self.send({'token':TOKEN,'profile':profiles.get(ACTIVE_USER) if ACTIVE_USER is not None else None})
             if ACTIVE_USER is None and not params.get('profile'):raise ValueError('Сначала укажите свой профиль Клавогонок.')
             user_id=int(params.get('profile',[ACTIVE_USER])[0]);profiles.get(user_id)
@@ -173,7 +178,7 @@ class Handler(BaseHTTPRequestHandler):
             if self.path=='/api/sync':
                 gid=int(body['group_id']) if body.get('group_id') is not None else None
                 goal_id=int(body['goal_id']) if body.get('goal_id') is not None else None
-                start_sync(gid,goal_id,user_id,int(body['voc_id']) if body.get('voc_id') is not None else None,body.get('date_from'),body.get('date_to'))
+                start_sync(gid,goal_id,user_id,int(body['voc_id']) if body.get('voc_id') is not None else None,body.get('date_from'),body.get('date_to'),activity=body.get('activity') is True)
                 return self.send({'started':True},202)
             if self.path=='/api/errors':
                 if not LOCK.acquire(blocking=False):return self.send({'error':'Дождитесь завершения обновления.'},409)
@@ -206,7 +211,10 @@ def main():
     args=parser.parse_args();core.init_db();ACTIVE_USER=profiles.select(args.profile)['id'] if args.profile else profiles.active()
     if args.sync:
         if ACTIVE_USER is None:parser.error('Select a profile first: python server.py --profile YOUR_ID --sync')
-        core.sync(progress=lambda **state:print(state['message'],flush=True),user_id=ACTIVE_USER);return
+        def report(**state):print(state['message'],flush=True)
+        core.sync(progress=report,user_id=ACTIVE_USER)
+        history.sync_activity(progress=report,user_id=ACTIVE_USER)
+        return
     try:server=ThreadingHTTPServer(('127.0.0.1',args.port),Handler)
     except OSError as exc:
         print(f'Cannot start on port {args.port}: {exc}. Choose --port 8766.');return

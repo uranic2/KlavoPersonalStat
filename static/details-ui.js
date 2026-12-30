@@ -17,6 +17,7 @@ function openVocabularyMenu(id,button){
   closeVocabularyMenu();vocabularyMenuTarget=button;
   const external=(label,url)=>`<a href="${url}" target="_blank" rel="noopener">${label}</a>`;
   menu.innerHTML=`<button data-voc-action="requirement" data-voc-id="${id}">Настроить требование в цели</button>`+
+    `<button data-voc-action="chart" data-voc-id="${id}">График прогресса</button>`+
     external('Страница словаря',`https://klavogonki.ru/vocs/${id}/`)+
     external('Открытая игра 10 сек',`https://klavogonki.ru/create/?submit=1&gametype=voc&voc=${id}&type=normal&level_from=1&level_to=9&timeout=10`)+
     external('Рекорды',`https://klavogonki.ru/vocs/${id}/top/week/`);
@@ -30,7 +31,7 @@ function currentDetails(ctx){return detailsContext===ctx&&ctx.generation===detai
 function chartSVG(rows,keys,threshold=null){
   const w=800,h=240,left=64,right=24,top=20,bottom=40,plotW=w-left-right,plotH=h-top-bottom;
   const values=rows.flatMap(r=>keys.map(k=>r[k]).filter(v=>v!=null));if(threshold!=null)values.push(threshold);
-  const max=Math.max(1,...values)*1.1,x=i=>left+(rows.length<2?plotW/2:i*plotW/(rows.length-1)),y=v=>h-bottom-v/max*plotH;
+  const max=2*Math.ceil(Math.max(1,...values)*1.1/2),x=i=>left+(rows.length<2?plotW/2:i*plotW/(rows.length-1)),y=v=>h-bottom-v/max*plotH;
   let paths='';
   keys.forEach((key,index)=>{
     let points='',gap=true;
@@ -39,18 +40,19 @@ function chartSVG(rows,keys,threshold=null){
     paths+=rows.map((r,i)=>r[key]==null?'':`<circle class="chart-dot-${index}" cx="${x(i)}" cy="${y(r[key])}" r="2.5"/>`).join('');
   });
   const ticks=[0,.5,1].map(t=>`<line class="chart-grid" x1="${left}" x2="${w-right}" y1="${y(t*max)}" y2="${y(t*max)}"/><text x="${left-8}" y="${y(t*max)+4}" text-anchor="end">${Math.round(t*max)}</text>`).join('');
-  const dates=[...new Set([0,Math.floor((rows.length-1)/2),rows.length-1])].filter(i=>i>=0).map(i=>`<text x="${x(i)}" y="${h-12}" text-anchor="middle">${fmtDate(rows[i].day)}</text>`).join('');
+  const dates=[...new Set([0,Math.floor((rows.length-1)/2),rows.length-1])].filter(i=>i>=0).map(i=>`<text x="${x(i)}" y="${h-12}" text-anchor="${rows.length===1?'middle':i===0?'start':i===rows.length-1?'end':'middle'}">${fmtDate(rows[i].day)}</text>`).join('');
   const line=threshold==null?'':`<line class="chart-threshold" x1="${left}" x2="${w-right}" y1="${y(threshold)}" y2="${y(threshold)}"/><text x="${left+6}" y="${y(threshold)-5}">Требование: ${threshold}</text>`;
   return `<svg class="progress-chart" viewBox="0 0 ${w} ${h}" role="img" aria-label="${keys.includes('races')?'Количество заездов по дням':'Максимальная и средняя скорость по дням'}">${ticks}${dates}${paths}${line}</svg>`;
 }
 function renderChart(data,ctx){
   const freshness=data.fetched_at?'Обновлено '+new Date(data.fetched_at).toLocaleString('ru',{timeZone:'Europe/Moscow'}):'История ещё не загружена.';
-  detailMessage(data.future?'Период ещё не начался.':(data.complete?'История за период загружена. ':'История неполна. ')+freshness);
-  $('#details-load').hidden=data.complete||data.future;
+  const missingTime=data.time_complete===false;
+  detailMessage(data.future?'Период ещё не начался.':(data.complete?'История за период загружена. ':'История неполна. ')+freshness+(missingTime?' Время части заездов недоступно.':''));
+  $('#details-load').hidden=Boolean(data.future)||(data.complete&&!missingTime);
   const any=data.rows.some(r=>r.max_speed!=null||r.races>0);
   $('#details-content').innerHTML=(any?'<h3>Скорость, зн/мин</h3><p class="chart-legend">● Максимальная · <span>● Средняя</span></p>'+chartSVG(data.rows,['max_speed','avg_speed'],ctx.threshold)+'<h3>Заезды по дням</h3>'+chartSVG(data.rows,['races']):'<p class="empty">'+(data.complete?'Заездов за период нет.':'Нет загруженных результатов за период.')+'</p>')+
     (ctx.threshold!=null?'<p class="hint">Линия требования показывает порог скорости. График не подтверждает ограничение по ошибкам.</p>':'')+
-    '<details class="chart-data"><summary>Данные по дням</summary><div class="table-wrap"><table><thead><tr><th>Дата</th><th>Максимум, зн/мин</th><th>Средняя, зн/мин</th><th>Заездов</th><th>Данные</th></tr></thead><tbody>'+data.rows.map(r=>`<tr><td>${fmtDate(r.day)}</td><td>${r.max_speed??'—'}</td><td>${r.avg_speed??'—'}</td><td>${r.races??'—'}</td><td>${r.known?'Загружено':'Нет данных'}</td></tr>`).join('')+'</tbody></table></div></details>';
+    '<details class="chart-data"><summary>Данные по дням</summary><div class="table-wrap"><table><thead><tr><th>Дата</th><th>Максимум, зн/мин</th><th>Средняя, зн/мин</th><th>Заездов</th><th>Время</th><th>Данные</th></tr></thead><tbody>'+data.rows.map(r=>`<tr><td>${fmtDate(r.day)}</td><td>${r.max_speed??'—'}</td><td>${r.avg_speed??'—'}</td><td>${r.races??'—'}</td><td>${trainingTime(r.training_seconds)}</td><td>${r.known?'Загружено':'Нет данных'}</td></tr>`).join('')+'</tbody></table></div></details>';
 }
 async function loadChart(ctx){
   const generation=++ctx.request;
@@ -79,7 +81,30 @@ async function openVocabulary(id,type){
 function updateRefreshButtons(busy){
   document.querySelectorAll('[data-voc-action="refresh"]').forEach(b=>{b.disabled=busy;b.classList.toggle('refreshing',busy);b.setAttribute('aria-busy',String(busy));});
 }
+function setupChartSize(dialog){
+  const button=document.createElement('button');
+  button.type='button';
+  button.className='chart-size';
+  dialog.querySelector('.dialog-heading .icon-button').before(button);
+  function resize(expanded){
+    dialog.classList.toggle('chart-expanded',expanded);
+    const label=expanded?'Свернуть':'На всю страницу';
+    const path=expanded?'M9 3v6H3m12-6v6h6M3 15h6v6m12-6h-6v6':'M9 3H3v6m12-6h6v6M3 15v6h6m12-6v6h-6';
+    button.title=label;
+    button.setAttribute('aria-label',label);
+    button.innerHTML=`<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${path}"/></svg><span>${label}</span>`;
+  }
+  const expanded=()=>dialog.classList.contains('chart-expanded');
+  button.onclick=()=>resize(!expanded());
+  dialog.addEventListener('cancel',event=>{
+    if(expanded()){event.preventDefault();resize(false);}
+  });
+  dialog.addEventListener('close',()=>resize(false));
+  resize(false);
+}
 function setupDetails(){
+  setupChartSize($('#activity-dialog'));
+  setupChartSize($('#details-dialog'));
   const menu=document.createElement('div');menu.id='vocabulary-menu';menu.className='table-popover vocabulary-menu';menu.setAttribute('popover','auto');menu.setAttribute('aria-label','Действия со словарём');document.body.append(menu);
   menu.addEventListener('toggle',e=>{if(e.newState==='closed'){vocabularyMenuTarget?.setAttribute('aria-expanded','false');vocabularyMenuTarget=null;}});
   menu.addEventListener('keydown',e=>{
