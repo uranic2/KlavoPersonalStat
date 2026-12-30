@@ -1,12 +1,10 @@
 name: Keep three published releases
 
 on:
-  # Publications made with GITHUB_TOKEN do not trigger the release event.
+  # Local publication handles retention itself. This covers manual Actions builds.
   workflow_run:
     workflows: ['Publish KlavoPersonalStat']
     types: [completed]
-  release:
-    types: [published]
   workflow_dispatch:
 
 permissions:

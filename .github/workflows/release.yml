@@ -1,8 +1,6 @@
 name: Publish KlavoPersonalStat
 
 on:
-  push:
-    tags: ['v*']
   workflow_dispatch:
     inputs:
       tag:
@@ -10,7 +8,7 @@ on:
         required: true
         type: string
 
-concurrency: release-${{ inputs.tag || github.ref_name }}
+concurrency: release-${{ inputs.tag }}
 
 permissions:
   contents: write
@@ -20,7 +18,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
-      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+      RELEASE_TAG: ${{ inputs.tag }}
     steps:
       - name: Validate release tag
         shell: bash
